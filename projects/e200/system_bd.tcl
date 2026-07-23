@@ -247,6 +247,12 @@ ad_add_decimation_filter "rx_fir_decimator" 8 2 1 {61.44} {61.44} \
 ad_ip_instance xlslice decim_slice
 ad_ip_instance util_cpack2 cpack
 
+# ---- custom RX tap (VHDL module reference) ----------------------------
+add_files -norecurse "$ad_hdl_dir/projects/e200/rx_tap.vhd"
+create_bd_cell -type module -reference rx_tap rx_tap_0
+set_property CONFIG.G_RAMP_EN {0} [get_bd_cells rx_tap_0]
+# -----------------------------------------------------------------------
+
 # connections
 
 ad_connect  rx_clk_in axi_ad9361/rx_clk_in
@@ -273,19 +279,49 @@ ad_connect axi_ad9361/adc_valid_q0 rx_fir_decimator/valid_in_1
 ad_connect axi_ad9361/adc_enable_q0 rx_fir_decimator/enable_in_1
 ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
 
+# ---- custom RX tap (VHDL module reference) ----------------------------
+# clock
+ad_connect axi_ad9361/l_clk rx_tap_0/clk
+
+# inputs: Rx1 from decimator
+ad_connect rx_tap_0/i_data_0 rx_fir_decimator/data_out_0
+ad_connect rx_tap_0/i_data_1 rx_fir_decimator/data_out_1
+ad_connect rx_tap_0/i_enable_0 rx_fir_decimator/enable_out_0
+ad_connect rx_tap_0/i_enable_1 rx_fir_decimator/enable_out_1
+ad_connect rx_tap_0/i_valid rx_fir_decimator/valid_out_0
+
+# inputs: Rx2 straight from axi_ad9361
+ad_connect rx_tap_0/i_data_2 axi_ad9361/adc_data_i1
+ad_connect rx_tap_0/i_data_3 axi_ad9361/adc_data_q1
+ad_connect rx_tap_0/i_enable_2 axi_ad9361/adc_enable_i1
+ad_connect rx_tap_0/i_enable_3 axi_ad9361/adc_enable_q1
+
+# outputs: everything into cpack
+ad_connect cpack/fifo_wr_data_0 rx_tap_0/o_data_0
+ad_connect cpack/fifo_wr_data_1 rx_tap_0/o_data_1
+ad_connect cpack/fifo_wr_data_2 rx_tap_0/o_data_2
+ad_connect cpack/fifo_wr_data_3 rx_tap_0/o_data_3
+ad_connect cpack/enable_0 rx_tap_0/o_enable_0
+ad_connect cpack/enable_1 rx_tap_0/o_enable_1
+ad_connect cpack/enable_2 rx_tap_0/o_enable_2
+ad_connect cpack/enable_3 rx_tap_0/o_enable_3
+ad_connect cpack/fifo_wr_en rx_tap_0/o_valid
+
+# -----------------------------------------------------------------------
+
 ad_connect axi_ad9361/l_clk cpack/clk
 ad_connect axi_ad9361/rst cpack/reset
 
-ad_connect axi_ad9361/adc_enable_i1 cpack/enable_2
-ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
-ad_connect axi_ad9361/adc_enable_q1 cpack/enable_3
-ad_connect axi_ad9361/adc_data_q1 cpack/fifo_wr_data_3
+# ad_connect axi_ad9361/adc_enable_i1 cpack/enable_2
+# ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
+# ad_connect axi_ad9361/adc_enable_q1 cpack/enable_3
+# ad_connect axi_ad9361/adc_data_q1 cpack/fifo_wr_data_3
 
-ad_connect cpack/enable_0 rx_fir_decimator/enable_out_0
-ad_connect cpack/enable_1 rx_fir_decimator/enable_out_1
-ad_connect cpack/fifo_wr_data_0 rx_fir_decimator/data_out_0
-ad_connect cpack/fifo_wr_data_1 rx_fir_decimator/data_out_1
-ad_connect rx_fir_decimator/valid_out_0 cpack/fifo_wr_en
+# ad_connect cpack/enable_0 rx_fir_decimator/enable_out_0
+# ad_connect cpack/enable_1 rx_fir_decimator/enable_out_1
+# ad_connect cpack/fifo_wr_data_0 rx_fir_decimator/data_out_0
+# ad_connect cpack/fifo_wr_data_1 rx_fir_decimator/data_out_1
+# ad_connect rx_fir_decimator/valid_out_0 cpack/fifo_wr_en
 
 ad_connect axi_ad9361_adc_dma/fifo_wr cpack/packed_fifo_wr
 ad_connect axi_ad9361/up_adc_gpio_out decim_slice/Din
