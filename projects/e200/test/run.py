@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+
+# ============================================================
+from pathlib import Path
+from shutil import rmtree
+from vunit import VUnit, VUnitCLI
+from vunit.vivado import *
+import random
+
+# Seed random number generator for reproducibility
+random.seed(42)
+
+import sys
+
+sys.path.append("../")
+# ============================================================
+# Setup
+cli = VUnitCLI(description="VUnit project with Vivado Synthesis support")
+cli.parser.add_argument(
+    "--synth",
+    type=str,
+    default=None,
+    help="Run Vivado synthesis on the specified entity",
+)
+cli.parser.add_argument(
+    "--batch",
+    action="store_true",
+    default=False,
+    help="Run in batch mode",
+)
+args = cli.parse_args()
+
+VU = VUnit.from_args(args=args, compile_builtins=False)
+VU.add_vhdl_builtins()
+
+# Enable location preprocessing but exclude all but check_false to make the example less bloated
+VU.enable_location_preprocessing(
+    exclude_subprograms=[
+        "debug",
+        "info",
+        "check",
+        "check_failed",
+        "check_true",
+        "check_implication",
+        "check_stable",
+        "check_equal",
+        "check_not_unknown",
+        "check_zero_one_hot",
+        "check_one_hot",
+        "check_next",
+        "check_sequence",
+        "check_relation",
+    ]
+)
+VU.enable_check_preprocessing()
+
+# ============================================================
+# Directories
+
+# Source directory
+src_dir = (Path(__file__).parent / ".." / "src").resolve()
+
+# Testbench directory
+tb_dir = (Path(__file__).parent).resolve()
+
+# Waveform .do directory
+wave_dir = (Path(__file__).parent / "wave").resolve()
+
+lib = VU.add_library("lib")
+
+# ============================================================
+# Add sources
+for src_file in src_dir.rglob("*.vhd"):
+    lib.add_source_files(src_file)
+
+# ============================================================
+# Add testbenches
+for tb_file in tb_dir.rglob("tb_*"):
+    if tb_file.parent.name == "xsim-tests":
+        # Vivado XSIM files
+        continue
+    if tb_file.is_relative_to(tb_dir / "vunit_out"):
+        # Skipping vunit_out directory
+        continue
+    if tb_file.is_relative_to(tb_dir / "wave"):
+        # Skipping .do directory
+        continue
+    lib.add_source_files(tb_file)
+
+# ============================================================
+# Add waves
+for tb in lib.get_test_benches():
+    wave_do = wave_dir / f"{tb.name}.do"
+    if wave_do.is_file():
+        print(f"- Found existing .do file at: {wave_do}\r")
+        tb.set_sim_option("modelsim.init_file.gui", "launch.tcl")
+        tb.set_sim_option(
+            "modelsim.vsim_flags.gui",
+            [
+                "-t 1ps",
+                "-fsmdebug",
+                '-voptargs="+acc"',
+                "-coverage",
+                "-debugDB",
+                "-do",
+                f"{{{wave_do.as_posix()}}}",
+            ],
+        )
+    else:
+        print(f"- No existing .do file for {tb.name}. Running add_waveforms.tcl\r")
+        tb.set_sim_option("modelsim.init_file.gui", "add_waveforms.tcl")
+        tb.set_sim_option(
+            "modelsim.vsim_flags.gui",
+            ["-t 1ps", "-fsmdebug", '-voptargs="+acc"', "-coverage", "-debugDB"],
+        )
+# ============================================================
+# Add test configs
+# ...
+# ============================================================
+VU.add_compile_option("modelsim.vcom_flags", ["+acc=npr", '+cover="sbcef'])
+# ============================================================
+
+# Synthesize or simulate
+if args.synth:
+    print(f"--- Starting Vivado Synthesis for entity: {args.synth} ---")
+    root = Path(__file__).parent.resolve()
+    project_name = "vivado"
+    if (root / project_name).exists():
+        rmtree(root / project_name)
+    # Path to TCL script
+    tcl_script = (
+        Path(__file__).parent / ".." / "scripts" / "tcl" / "generate_project.tcl"
+    )
+    try:
+        run_vivado(
+            tcl_file_name=str(tcl_script),
+            tcl_args=[root, project_name, args.synth, src_dir, not (args.batch)],
+            vivado_path=None,  # Uses default 'vivado' command
+        )
+        print("--- Synthesis Complete! ---")
+    except Exception as e:
+        print(f"Synthesis failed: {e}")
+        sys.exit(1)
+else:
+    VU.main()

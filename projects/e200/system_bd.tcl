@@ -248,9 +248,8 @@ ad_ip_instance xlslice decim_slice
 ad_ip_instance util_cpack2 cpack
 
 # ---- custom RX tap (VHDL module reference) ----------------------------
-add_files -norecurse "$ad_hdl_dir/projects/e200/rx_tap.vhd"
+add_files -norecurse "$ad_hdl_dir/projects/e200/src/rx_tap.vhd"
 create_bd_cell -type module -reference rx_tap rx_tap_0
-set_property CONFIG.G_RAMP_EN {0} [get_bd_cells rx_tap_0]
 # -----------------------------------------------------------------------
 
 # connections

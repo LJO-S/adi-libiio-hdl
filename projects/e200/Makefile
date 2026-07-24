@@ -14,7 +14,7 @@ M_DEPS += ../../library/common/ad_iobuf.v
 M_DEPS += ../../library/common/ad_bus_mux.v
 M_DEPS += ../../library/axi_tdd/scripts/axi_tdd.tcl
 M_DEPS += ../../library/axi_ad9361/axi_ad9361_delay.tcl
-M_DEPS += rx_tap.vhd
+M_DEPS += /src/rx_tap.vhd
 
 LIB_DEPS += axi_ad9361
 LIB_DEPS += axi_dmac
