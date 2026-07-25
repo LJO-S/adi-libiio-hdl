@@ -12,7 +12,7 @@ entity rx_tap is
         -- AXI4 Lite interface
         --------------------------
         s_axi_aclk    : in std_logic;
-        s_axi_aresetn : in std_logic;
+        s_axi_aresetn : in std_logic; -- MUST COME FROM SYS_CPU_RESETN!!!
         -- RADDR
         s_axi_araddr  : in std_logic_vector(7 downto 0);
         s_axi_arprot  : in std_logic_vector(2 downto 0); -- IGNORED
@@ -77,27 +77,25 @@ architecture rtl of rx_tap is
     -------------
     -- Signals
     -------------
-    signal r_arready           : std_logic                           := '0';
-    signal r_rvalid            : std_logic                           := '0';
-    signal r_rready            : std_logic                           := '0';
-    signal r_awready_wready    : std_logic                           := '0';
-    signal r_bvalid            : std_logic                           := '0';
-    signal r_ctrl              : std_logic_vector(31 downto 0)       := (others => '0');
-    signal r_spare             : std_logic_vector(31 downto 0)       := (others => '0');
-    signal r_counter_a         : unsigned(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_counter_gray_a    : unsigned(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_counter_gray_meta : unsigned(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_counter_gray_b    : unsigned(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_counter_b         : unsigned(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_arready           : std_logic                     := '0';
+    signal r_rvalid            : std_logic                     := '0';
+    signal r_awready_wready    : std_logic                     := '0';
+    signal r_bvalid            : std_logic                     := '0';
+    signal r_ctrl              : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_spare             : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_counter_a         : unsigned(31 downto 0)         := (others => '0');
+    signal r_counter_gray_a    : unsigned(31 downto 0)         := (others => '0');
+    signal r_counter_gray_meta : unsigned(31 downto 0)         := (others => '0');
+    signal r_counter_gray_b    : unsigned(31 downto 0)         := (others => '0');
     -- CDC
     signal r_ramp_en_meta, r_ramp_en : std_logic := '0';
 
     -------------
     -- Attributes
     -------------
-    attribute ASYNC_REG                                     : string;
-    attribute ASYNC_REG of r_ramp_en_meta, r_ramp_en        : signal is "TRUE";
-    attribute ASYNC_REG of r_counter_gray_meta, r_counter_b : signal is "TRUE";
+    attribute ASYNC_REG                                          : string;
+    attribute ASYNC_REG of r_ramp_en_meta, r_ramp_en             : signal is "TRUE";
+    attribute ASYNC_REG of r_counter_gray_meta, r_counter_gray_b : signal is "TRUE";
     -- -------------
     -- Functions
     -- -------------
@@ -134,16 +132,12 @@ begin
     s_axi_awready <= r_awready_wready;
     s_axi_wready  <= r_awready_wready;
     s_axi_bvalid  <= r_bvalid;
-    -- Gray
-    r_counter_gray_a <= f_bin2gray(r_counter_a);
-    r_counter_b      <= f_gray2bin(r_counter_gray_b);
     -- ==========================================================================
     p_axi_read : process (s_axi_aclk, s_axi_aresetn)
     begin
         if (s_axi_aresetn = '0') then
             r_arready   <= '0';
             r_rvalid    <= '0';
-            r_rready    <= '0';
             s_axi_rdata <= (others => '0');
             s_axi_rresp <= (others => '0');
         elsif rising_edge(s_axi_aclk) then
@@ -154,7 +148,8 @@ begin
                 r_rvalid <= '0';
             end if;
 
-            r_arready <= (s_axi_arvalid) and not r_arready;
+            -- Note: gating on rvalid forces master to consume data before new addr
+            r_arready <= s_axi_arvalid and not(r_arready) and not(r_rvalid);
             if (r_arready = '1') then
                 r_rvalid <= '1';
                 case s_axi_araddr is
@@ -165,9 +160,9 @@ begin
                     when x"08" =>
                         s_axi_rdata <= r_spare;
                     when x"0C" =>
-                        s_axi_rdata <= std_logic_vector(resize(unsigned(r_counter_b), s_axi_rdata'length));
+                        s_axi_rdata <= std_logic_vector(f_gray2bin(r_counter_gray_b));
                     when others =>
-                        null;
+                        s_axi_rdata <= x"DEADC0DE";
                 end case;
             end if;
 
@@ -195,7 +190,8 @@ begin
                 r_bvalid <= '0';
             end if;
 
-            r_awready_wready <= s_axi_awvalid and s_axi_wvalid and not r_awready_wready;
+            -- Note: gating on bvalid forces master to consume bresp before writing more data
+            r_awready_wready <= s_axi_awvalid and s_axi_wvalid and not(r_awready_wready) and not(r_bvalid);
             if (r_awready_wready = '1') then
                 r_bvalid <= '1';
                 case s_axi_awaddr is
@@ -225,9 +221,9 @@ begin
     end process p_cdc_a;
     -- ==========================================================================
     -- l_clk -> s_axi_aclk 
-    p_cdc_b : process (l_clk)
+    p_cdc_b : process (s_axi_aclk)
     begin
-        if rising_edge(l_clk) then
+        if rising_edge(s_axi_aclk) then
             r_counter_gray_meta <= r_counter_gray_a;
             r_counter_gray_b    <= r_counter_gray_meta;
         end if;
@@ -248,10 +244,11 @@ begin
             if (r_ramp_en /= '1') then
                 o_data_0 <= i_data_0;
             else
-                o_data_0 <= std_logic_vector(r_counter_a);
-                if (i_valid = '1') then
-                    r_counter_a <= r_counter_a + 1;
-                end if;
+                o_data_0 <= std_logic_vector(r_counter_a(o_data_0'range));
+            end if;
+            if (i_valid = '1') then
+                r_counter_a      <= r_counter_a + 1;
+                r_counter_gray_a <= f_bin2gray(r_counter_a + 1);
             end if;
         end if;
     end process p_main;

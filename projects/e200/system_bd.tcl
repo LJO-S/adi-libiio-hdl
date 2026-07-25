@@ -279,8 +279,13 @@ ad_connect axi_ad9361/adc_enable_q0 rx_fir_decimator/enable_in_1
 ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
 
 # ---- custom RX tap (VHDL module reference) ----------------------------
-# clock
-ad_connect axi_ad9361/l_clk rx_tap_0/clk
+# clock/reset
+ad_connect axi_ad9361/l_clk rx_tap_0/l_clk
+ad_connect sys_cpu_clk rx_tap_0/s_axi_aclk
+ad_connect sys_cpu_resetn rx_tap_0/s_axi_aresetn
+
+# axi
+ad_cpu_interconnect 0x43C10000 rx_tap_0
 
 # inputs: Rx1 from decimator
 ad_connect rx_tap_0/i_data_0 rx_fir_decimator/data_out_0

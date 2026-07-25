@@ -176,9 +176,8 @@ begin
         end procedure;
 
         procedure axi_write (
-            addr      : in std_logic_vector;
-            data      : in std_logic_vector;
-            hiccup_en : in boolean := FALSE
+            addr : in std_logic_vector;
+            data : in std_logic_vector
         ) is
             variable v_rand_int : integer;
         begin
@@ -266,8 +265,7 @@ begin
         end procedure;
 
         procedure axi_read (
-            addr      : in std_logic_vector;
-            hiccup_en : in boolean := FALSE
+            addr : in std_logic_vector
         ) is
             variable v_rand_int : integer;
         begin
@@ -359,7 +357,12 @@ begin
             --  Should not hang bus!
             -----------------------------
             axi_read(x"10");
-            assert false report "Test 3. passed!" severity note;
+            check(
+            s_axi_rdata = x"DEAD_C0DE",
+            "Mismatch! Actual=" &
+            to_hstring(s_axi_rdata) &
+            " vs Expected=0xDEADC0DE"
+            );
             -----------------------------
             -- 4. WRITE CTRL = 0x0...01
             -- Enables ramp
@@ -395,6 +398,13 @@ begin
             " vs Expected=" &
             integer'image(v_integer + 10)
             );
+            check(
+            unsigned(s_axi_rdata) < v_integer + 10 + (10 + 2),
+            "Mismatch! Actual=" &
+            integer'image(to_integer(unsigned(s_axi_rdata))) &
+            " vs Expected=" &
+            integer'image(v_integer + 10)
+            );
             -----------------------------
             -- 5. WRITE CTRL = 0x0...00
             -- Disables ramp
@@ -408,16 +418,16 @@ begin
             " vs Expected=0x0000_0000"
             );
             -- Check fake data
-            axi_read(x"0C");
-            v_integer := to_integer(unsigned(s_axi_rdata));
+            wait_clock(l_clk);
+            wait until o_valid = '1' for C_TIMEOUT;
+            v_integer := to_integer(unsigned(o_data_0));
             for i in 0 to 9 loop
                 wait until rising_edge(i_valid);
             end loop;
-            axi_read(x"0C");
             check(
-            unsigned(s_axi_rdata) = v_integer,
+            unsigned(o_data_0) = v_integer,
             "Mismatch! Actual=" &
-            integer'image(to_integer(unsigned(s_axi_rdata))) &
+            integer'image(to_integer(unsigned(o_data_0))) &
             " vs Expected=" &
             integer'image(v_integer)
             );
