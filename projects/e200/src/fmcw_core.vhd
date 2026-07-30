@@ -1,0 +1,461 @@
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+-- TODO rename all ADC data in .bd and cnstrs
+
+entity fmcw_core is
+    generic (
+        G_DATA_WIDTH : natural := 16
+    );
+    port (
+        l_clk : in std_logic; -- axi_ad9361 l_clk
+        --------------------------
+        -- AXI4 Lite interface
+        --------------------------
+        s_axi_aclk    : in std_logic;
+        s_axi_aresetn : in std_logic; -- MUST COME FROM SYS_CPU_RESETN!!!
+        -- RADDR
+        s_axi_araddr  : in std_logic_vector(7 downto 0);
+        s_axi_arprot  : in std_logic_vector(2 downto 0); -- IGNORED
+        s_axi_arvalid : in std_logic;
+        s_axi_arready : out std_logic;
+        -- RDATA
+        s_axi_rdata  : out std_logic_vector(31 downto 0);
+        s_axi_rvalid : out std_logic;
+        s_axi_rresp  : out std_logic_vector(1 downto 0);
+        s_axi_rready : in std_logic;
+        -- WADDR
+        s_axi_awaddr  : in std_logic_vector(7 downto 0);
+        s_axi_awprot  : in std_logic_vector(2 downto 0); -- IGNORED
+        s_axi_awvalid : in std_logic;
+        s_axi_awready : out std_logic;
+        -- WDATA
+        s_axi_wdata  : in std_logic_vector(31 downto 0);
+        s_axi_wstrb  : in std_logic_vector(3 downto 0); -- IGNORED
+        s_axi_wvalid : in std_logic;
+        s_axi_wready : out std_logic;
+        -- WRESP
+        s_axi_bresp  : out std_logic_vector(1 downto 0);
+        s_axi_bvalid : out std_logic;
+        s_axi_bready : in std_logic;
+        --------------------------
+        -- ADC
+        --------------------------
+        -- Input 
+        -- (RX I/Q from rx_fir_decimator)
+        i_adc_valid    : in std_logic;
+        i_adc_data_0   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_adc_data_1   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_adc_enable_0 : in std_logic;
+        i_adc_enable_1 : in std_logic;
+
+        -- (RX I/Q from axi_ad9361)
+        i_adc_data_2   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_adc_data_3   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_adc_enable_2 : in std_logic;
+        i_adc_enable_3 : in std_logic;
+
+        -- Output
+        -- To util_cpack
+        o_adc_valid    : out std_logic;
+        o_adc_data0    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data1    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data2    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data3    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_enable_0 : out std_logic;
+        o_adc_enable_1 : out std_logic;
+        o_adc_enable_2 : out std_logic;
+        o_adc_enable_3 : out std_logic;
+        --------------------------
+        -- DAC
+        --------------------------
+        -- from tx_fir_interpolator
+        i_dac_valid_0  : in std_logic;
+        i_dac_data_0   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_dac_data_1   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_dac_enable_0 : in std_logic;
+        i_dac_enable_1 : in std_logic;
+        -- to axi_ad9361
+        o_dac_data_0   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_dac_data_1   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_dac_enable_0 : out std_logic;
+        o_dac_enable_1 : out std_logic;
+        -- DMA sync mux
+        i_tdd_sync : in std_logic; -- from axi_tdd_0 (tdd_channel_1)
+        o_dma_sync : out std_logic -- to axi_ad9361_adc_dma (sync)
+    );
+end entity fmcw_core;
+
+architecture rtl of fmcw_core is
+    -- Constants
+    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4331"; -- ascii FMC(verno)
+    -------------
+    -- Types
+    -------------
+    -------------
+    -- Signals
+    -------------
+    signal r_arready                 : std_logic                     := '0';
+    signal r_rvalid                  : std_logic                     := '0';
+    signal r_awready_wready          : std_logic                     := '0';
+    signal r_bvalid                  : std_logic                     := '0';
+    signal r_ctrl                    : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_scratch                 : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_valid_counter_a         : unsigned(31 downto 0)         := (others => '0');
+    signal r_valid_counter_gray_a    : unsigned(31 downto 0)         := (others => '0');
+    signal r_valid_counter_gray_meta : unsigned(31 downto 0)         := (others => '0');
+    signal r_valid_counter_gray_b    : unsigned(31 downto 0)         := (others => '0');
+
+    -- frequency tuning words
+    signal r_ftw_start   : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_ftw_slope   : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_sweep_len   : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_dechirp_dly : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_decim_sel   : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_if_sel      : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_commit_slv  : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_commit_a    : std_logic                     := '0';
+
+    signal r_chirp_counter_gray_a    : unsigned(31 downto 0) := (others => '0');
+    signal r_chirp_counter_gray_meta : unsigned(31 downto 0) := (others => '0');
+    signal r_chirp_counter_gray_b    : unsigned(31 downto 0) := (others => '0');
+
+    signal r_ramp_en_meta, r_ramp_en         : std_logic := '0';
+    signal r_nco_en_meta, r_nco_en           : std_logic := '0';
+    signal r_tx_src_meta, r_tx_src           : std_logic := '0';
+    signal r_triangle_en_meta, r_triangle_en : std_logic := '0';
+    signal r_rx_dbg_mux_meta, r_rx_dbg_mux   : std_logic := '0';
+    signal r_sync_src_meta, r_sync_src       : std_logic := '0';
+    signal r_commit_meta, r_commit_b         : std_logic := '0';
+
+    signal r_commit_b_d1 : std_logic := '0';
+    signal w_commit_re   : std_logic := '0';
+
+    signal r_cfg_valid                     : std_logic := '0';
+    signal w_chirp_gen_data_out_re         : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_chirp_gen_data_out_im         : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_chirp_gen_data_out_valid      : std_logic;
+    signal w_chirp_gen_data_out_new_period : std_logic;
+    signal w_chirp_gen_cfg_ready_out       : std_logic;
+
+    -------------
+    -- Attributes
+    -------------
+    attribute ASYNC_REG                                                      : string;
+    attribute ASYNC_REG of r_ramp_en_meta, r_ramp_en                         : signal is "TRUE";
+    attribute ASYNC_REG of r_nco_en_meta, r_nco_en                           : signal is "TRUE";
+    attribute ASYNC_REG of r_tx_src_meta, r_tx_src                           : signal is "TRUE";
+    attribute ASYNC_REG of r_triangle_en_meta, r_triangle_en                 : signal is "TRUE";
+    attribute ASYNC_REG of r_rx_dbg_mux_meta, r_rx_dbg_mux                   : signal is "TRUE";
+    attribute ASYNC_REG of r_sync_src_meta, r_sync_src                       : signal is "TRUE";
+    attribute ASYNC_REG of r_commit_meta, r_commit_b                         : signal is "TRUE";
+    attribute ASYNC_REG of r_chirp_counter_gray_meta, r_chirp_counter_gray_b : signal is "TRUE";
+    attribute ASYNC_REG of r_valid_counter_gray_meta, r_valid_counter_gray_b : signal is "TRUE";
+    -- -------------
+    -- Functions
+    -- -------------
+    function f_bin2gray (
+        binary : unsigned
+    ) return unsigned is
+        variable v_gray : unsigned(binary'range) := (others => '0');
+    begin
+        v_gray(v_gray'high) := binary(binary'high);
+        for i in binary'high - 1 downto binary'low loop
+            v_gray(i) := binary(i + 1) xor binary(i);
+        end loop;
+        return v_gray;
+    end function;
+
+    function f_gray2bin (
+        gray : unsigned
+    ) return unsigned is
+        variable v_binary : unsigned(gray'range) := (others => '0');
+    begin
+        v_binary(v_binary'high) := gray(gray'high);
+        for i in gray'high - 1 downto gray'low loop
+            v_binary(i) := v_binary(i + 1) xor gray(i);
+        end loop;
+        return v_binary;
+    end function;
+begin
+    -- ==========================================================================
+    -- Combinatorial
+    w_commit_re <= r_commit_b and not(r_commit_b_d1);
+    -- Axi connections
+    s_axi_rvalid  <= r_rvalid;
+    s_axi_arready <= r_arready;
+    s_axi_awready <= r_awready_wready;
+    s_axi_wready  <= r_awready_wready;
+    s_axi_bvalid  <= r_bvalid;
+    -- ==========================================================================
+    p_axi_read : process (s_axi_aclk, s_axi_aresetn)
+    begin
+        if (s_axi_aresetn = '0') then
+            r_arready   <= '0';
+            r_rvalid    <= '0';
+            s_axi_rdata <= (others => '0');
+            s_axi_rresp <= (others => '0');
+        elsif rising_edge(s_axi_aclk) then
+            ------------------
+            -- RADDR / RDATA
+            ------------------
+            if (s_axi_rready = '1') and (r_rvalid = '1') then
+                r_rvalid <= '0';
+            end if;
+
+            -- Note: gating on rvalid forces master to consume data before new addr
+            r_arready <= s_axi_arvalid and not(r_arready) and not(r_rvalid);
+            if (r_arready = '1') then
+                r_rvalid <= '1';
+                case s_axi_araddr is
+                    when x"00" =>
+                        s_axi_rdata <= C_MAGIC;
+                    when x"04" =>
+                        s_axi_rdata <= r_ctrl;
+                    when x"08" =>
+                        s_axi_rdata <= r_scratch;
+                    when x"0C" =>
+                        s_axi_rdata <= std_logic_vector(f_gray2bin(r_valid_counter_gray_b));
+                    when x"10" =>
+                        -- FTW_START
+                        s_axi_rdata <= std_logic_vector(r_ftw_start);
+                    when x"14" =>
+                        -- FTW_SLOPE
+                        s_axi_rdata <= std_logic_vector(r_ftw_slope);
+                    when x"18" =>
+                        -- SWEEP_LEN
+                        s_axi_rdata <= std_logic_vector(r_sweep_len);
+                    when x"1C" =>
+                        -- CHIRP_COUNT
+                        s_axi_rdata <= std_logic_vector(f_gray2bin(r_chirp_counter_gray_b));
+                        -- when x"20" => COMMIT
+                    when x"24" =>
+                        -- DECHIRP_DLY
+                        s_axi_rdata <= std_logic_vector(r_dechirp_dly);
+                    when x"28" =>
+                        -- DECIM_SEL
+                        s_axi_rdata <= std_logic_vector(r_decim_sel);
+                    when x"2C" =>
+                        -- IF_SEL
+                        s_axi_rdata <= std_logic_vector(r_if_sel);
+                    when others =>
+                        s_axi_rdata <= x"DEADC0DE";
+                end case;
+            end if;
+
+            -----------
+            -- RRESP
+            -----------
+            s_axi_rresp <= (others => '0'); -- always OK (00) 
+
+        end if;
+    end process p_axi_read;
+
+    p_axi_write : process (s_axi_aclk, s_axi_aresetn)
+    begin
+        if (s_axi_aresetn = '0') then
+            r_awready_wready <= '0';
+            r_bvalid         <= '0';
+            r_ctrl           <= (others => '0');
+            r_scratch        <= (others => '0');
+            s_axi_bresp      <= (others => '0');
+        elsif rising_edge(s_axi_aclk) then
+            ------------------
+            -- WADDR / WDATA
+            ------------------
+            if (s_axi_bready = '1') and (r_bvalid = '1') then
+                r_bvalid <= '0';
+            end if;
+
+            -- Note: gating on bvalid forces master to consume bresp before writing more data
+            r_awready_wready <= s_axi_awvalid and s_axi_wvalid and not(r_awready_wready) and not(r_bvalid);
+            if (r_awready_wready = '1') then
+                r_bvalid <= '1';
+                case s_axi_awaddr is
+                    when x"04" =>
+                        r_ctrl <= s_axi_wdata;
+                    when x"08" =>
+                        r_scratch <= s_axi_wdata;
+                        -- when x"0C" => valid count
+                    when x"10" =>
+                        r_ftw_start <= s_axi_wdata;
+                    when x"14" =>
+                        r_ftw_slope <= s_axi_wdata;
+                    when x"18" =>
+                        r_sweep_len <= s_axi_wdata;
+                        -- when x"1C" => chirp count
+                    when x"20" =>
+                        r_commit_slv <= s_axi_wdata;
+                    when x"24" =>
+                        r_dechirp_dly <= s_axi_wdata;
+                    when x"28" =>
+                        r_decim_sel <= s_axi_wdata;
+                    when x"2C" =>
+                        r_if_sel <= s_axi_wdata;
+                    when others =>
+                        null;
+                end case;
+            end if;
+            ---------------
+            -- BRESP
+            ---------------
+            s_axi_bresp <= (others => '0');
+
+        end if;
+    end process p_axi_write;
+    -- ==========================================================================
+    -- s_axi_aclk -> l_clk
+    p_cdc_a : process (l_clk)
+    begin
+        if rising_edge(l_clk) then
+            -- RAMP EN
+            r_ramp_en_meta <= r_ctrl(0);
+            r_ramp_en      <= r_ramp_en_meta;
+            -- NCO EN
+            r_nco_en_meta <= r_ctrl(1);
+            r_nco_en      <= r_nco_en_meta;
+            -- TX SRC SEL
+            r_tx_src_meta <= r_ctrl(2);
+            r_tx_src      <= r_tx_src_meta;
+            -- TRIANGLE EN
+            r_triangle_en_meta <= r_ctrl(3);
+            r_triangle_en      <= r_triangle_en_meta;
+            -- RX DBG MUX
+            r_rx_dbg_mux_meta <= r_ctrl(4);
+            r_rx_dbg_mux      <= r_rx_dbg_mux_meta;
+            -- SYNC SRC
+            r_sync_src_meta <= r_ctrl(5);
+            r_sync_src      <= r_sync_src_meta;
+            -- Commit toggle
+            r_commit_meta <= r_commit_a;
+            r_commit_b    <= r_commit_meta;
+        end if;
+    end process p_cdc_a;
+    -- ==========================================================================
+    -- l_clk -> s_axi_aclk 
+    p_cdc_b : process (s_axi_aclk)
+    begin
+        if rising_edge(s_axi_aclk) then
+            -- Valid Counter
+            r_valid_counter_gray_meta <= r_valid_counter_gray_a;
+            r_valid_counter_gray_b    <= r_valid_counter_gray_meta;
+            -- Chirp Counter
+            -- TODO needs correct constrs
+            r_chirp_counter_gray_meta <= r_chirp_counter_gray_a;
+            r_chirp_counter_gray_b    <= r_chirp_counter_gray_meta;
+        end if;
+    end process p_cdc_b;
+    -- ==========================================================================
+    p_main_axiclk : process (s_axi_aclk)
+    begin
+        if rising_edge(s_axi_aclk) then
+            r_commit_a <= or(r_commit_slv);
+        end if;
+    end process p_main_axiclk;
+    -- ==========================================================================
+    p_main_lclk : process (l_clk)
+    begin
+        if rising_edge(l_clk) then
+            -- ---------------------------------------
+            -- Pipe input to output
+            -- ---------------------------------------
+            -- ADC
+            o_adc_valid    <= i_adc_valid;
+            o_adc_data1    <= i_adc_data_1;
+            o_adc_data2    <= i_adc_data_2;
+            o_adc_data3    <= i_adc_data_3;
+            o_adc_enable_0 <= i_adc_enable_0;
+            o_adc_enable_1 <= i_adc_enable_1;
+            o_adc_enable_2 <= i_adc_enable_2;
+            o_adc_enable_3 <= i_adc_enable_3;
+            -- DAC
+            o_dac_data_0   <= i_dac_data_0;
+            o_dac_data_1   <= i_dac_data_1;
+            o_dac_enable_0 <= i_dac_enable_0;
+            o_dac_enable_1 <= i_dac_enable_1;
+            -- TDD
+            o_dma_sync <= i_tdd_sync;
+
+            -- ---------------------------------------
+            -- Mux ADC data
+            -- ---------------------------------------
+            if (r_ramp_en /= '1') then
+                o_adc_data0 <= i_adc_data_0;
+            elsif (r_rx_dbg_mux = '1') then
+                o_adc_data0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data0'range));
+            else
+                o_adc_data0 <= std_logic_vector(r_valid_counter_a(o_adc_data0'range));
+            end if;
+
+            -- ---------------------------------------
+            -- Mux DACdata
+            -- ---------------------------------------
+            if (r_tx_src = '1') then
+                -- TODO when are these supposed to be clocked out? Dont we need a valid signal??
+                o_dac_data_0 <= w_chirp_gen_data_out_re(o_dac_data_0'range);
+                o_dac_data_1 <= w_chirp_gen_data_out_re(o_dac_data_1'range);
+            end if;
+
+            -- ---------------------------------------
+            -- Valid Counter
+            -- ---------------------------------------
+            if (i_adc_valid = '1') then
+                r_valid_counter_a      <= r_valid_counter_a + 1;
+                r_valid_counter_gray_a <= f_bin2gray(r_valid_counter_a + 1);
+            end if;
+
+            -- ---------------------------------------
+            -- Detect rising edge of commit
+            -- ---------------------------------------
+            r_commit_b_d1 <= r_commit_b;
+            if (w_commit_re = '1') then
+                r_cfg_valid <= '1';
+            end if;
+
+            -- ---------------------------------------
+            -- Set new NCO registers
+            -- ---------------------------------------
+            if (r_cfg_valid = '1') and (w_chirp_gen_cfg_ready_out = '1') then
+                r_cfg_valid <= '0';
+            end if;
+
+            -- ---------------------------------------
+            -- Chirp counter
+            -- ---------------------------------------
+            if (w_chirp_gen_data_out_valid = '1') and (w_chirp_gen_data_out_new_period = '1') then
+                r_chirp_counter_gray_a <= f_bin2gray(r_chirp_counter_gray_a + 1);
+            end if;
+
+            -- ---------------------------------------
+            -- TDD Mux
+            -- ---------------------------------------
+            if (r_sync_src = '1') then
+                o_dma_sync <= w_chirp_gen_data_out_new_period;
+            end if;
+        end if;
+    end process p_main_lclk;
+    -- ==========================================================================
+    chirp_generator_inst : entity work.chirp_generator
+        generic map(
+            G_DATA_WIDTH => G_DATA_WIDTH,
+            G_INIT_FILE  => G_INIT_FILE
+        )
+        port map
+        (
+            l_clk             => l_clk,
+            enable            => r_nco_en,
+            i_cfg_ftw_start   => r_ftw_start,
+            i_cfg_ftw_slope   => r_ftw_slope,
+            i_cfg_chirp_len   => r_sweep_len,
+            i_cfg_triangle_en => r_triangle_en,
+            i_cfg_valid       => r_cfg_valid,
+            o_cfg_ready       => w_chirp_gen_cfg_ready_out,
+            i_data_request    => i_data_request,
+            o_data_re         => w_chirp_gen_data_out_re,
+            o_data_im         => w_chirp_gen_data_out_im,
+            o_data_valid      => w_chirp_gen_data_out_valid,
+            o_data_new_period => w_chirp_gen_data_out_new_period
+        );
+    -- ==========================================================================
+end architecture;

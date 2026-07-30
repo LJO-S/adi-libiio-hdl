@@ -248,8 +248,8 @@ ad_ip_instance xlslice decim_slice
 ad_ip_instance util_cpack2 cpack
 
 # ---- custom RX tap (VHDL module reference) ----------------------------
-add_files -norecurse "$ad_hdl_dir/projects/e200/src/rx_tap.vhd"
-create_bd_cell -type module -reference rx_tap rx_tap_0
+add_files -norecurse "$ad_hdl_dir/projects/e200/src/fmcw_core.vhd"
+create_bd_cell -type module -reference fmcw_core fmcw_core_0
 # -----------------------------------------------------------------------
 
 # connections
@@ -280,36 +280,36 @@ ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
 
 # ---- custom RX tap (VHDL module reference) ----------------------------
 # clock/reset
-ad_connect axi_ad9361/l_clk rx_tap_0/l_clk
-ad_connect sys_cpu_clk rx_tap_0/s_axi_aclk
-ad_connect sys_cpu_resetn rx_tap_0/s_axi_aresetn
+ad_connect axi_ad9361/l_clk fmcw_core_0/l_clk
+ad_connect sys_cpu_clk fmcw_core_0/s_axi_aclk
+ad_connect sys_cpu_resetn fmcw_core_0/s_axi_aresetn
 
 # axi
-ad_cpu_interconnect 0x43C10000 rx_tap_0
+ad_cpu_interconnect 0x43C10000 fmcw_core_0
 
 # inputs: Rx1 from decimator
-ad_connect rx_tap_0/i_data_0 rx_fir_decimator/data_out_0
-ad_connect rx_tap_0/i_data_1 rx_fir_decimator/data_out_1
-ad_connect rx_tap_0/i_enable_0 rx_fir_decimator/enable_out_0
-ad_connect rx_tap_0/i_enable_1 rx_fir_decimator/enable_out_1
-ad_connect rx_tap_0/i_valid rx_fir_decimator/valid_out_0
+ad_connect fmcw_core_0/i_data_0 rx_fir_decimator/data_out_0
+ad_connect fmcw_core_0/i_data_1 rx_fir_decimator/data_out_1
+ad_connect fmcw_core_0/i_enable_0 rx_fir_decimator/enable_out_0
+ad_connect fmcw_core_0/i_enable_1 rx_fir_decimator/enable_out_1
+ad_connect fmcw_core_0/i_valid rx_fir_decimator/valid_out_0
 
 # inputs: Rx2 straight from axi_ad9361
-ad_connect rx_tap_0/i_data_2 axi_ad9361/adc_data_i1
-ad_connect rx_tap_0/i_data_3 axi_ad9361/adc_data_q1
-ad_connect rx_tap_0/i_enable_2 axi_ad9361/adc_enable_i1
-ad_connect rx_tap_0/i_enable_3 axi_ad9361/adc_enable_q1
+ad_connect fmcw_core_0/i_data_2 axi_ad9361/adc_data_i1
+ad_connect fmcw_core_0/i_data_3 axi_ad9361/adc_data_q1
+ad_connect fmcw_core_0/i_enable_2 axi_ad9361/adc_enable_i1
+ad_connect fmcw_core_0/i_enable_3 axi_ad9361/adc_enable_q1
 
 # outputs: everything into cpack
-ad_connect cpack/fifo_wr_data_0 rx_tap_0/o_data_0
-ad_connect cpack/fifo_wr_data_1 rx_tap_0/o_data_1
-ad_connect cpack/fifo_wr_data_2 rx_tap_0/o_data_2
-ad_connect cpack/fifo_wr_data_3 rx_tap_0/o_data_3
-ad_connect cpack/enable_0 rx_tap_0/o_enable_0
-ad_connect cpack/enable_1 rx_tap_0/o_enable_1
-ad_connect cpack/enable_2 rx_tap_0/o_enable_2
-ad_connect cpack/enable_3 rx_tap_0/o_enable_3
-ad_connect cpack/fifo_wr_en rx_tap_0/o_valid
+ad_connect cpack/fifo_wr_data_0 fmcw_core_0/o_data_0
+ad_connect cpack/fifo_wr_data_1 fmcw_core_0/o_data_1
+ad_connect cpack/fifo_wr_data_2 fmcw_core_0/o_data_2
+ad_connect cpack/fifo_wr_data_3 fmcw_core_0/o_data_3
+ad_connect cpack/enable_0 fmcw_core_0/o_enable_0
+ad_connect cpack/enable_1 fmcw_core_0/o_enable_1
+ad_connect cpack/enable_2 fmcw_core_0/o_enable_2
+ad_connect cpack/enable_3 fmcw_core_0/o_enable_3
+ad_connect cpack/fifo_wr_en fmcw_core_0/o_valid
 
 # -----------------------------------------------------------------------
 

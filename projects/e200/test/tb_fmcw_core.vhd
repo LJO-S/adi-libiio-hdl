@@ -7,13 +7,13 @@ use ieee.math_real.all;
 library vunit_lib;
 context vunit_lib.vunit_context;
 
-entity rx_tap_tb is
+entity fmcw_core_tb is
     generic (
         runner_cfg : string
     );
 end;
 
-architecture bench of rx_tap_tb is
+architecture bench of fmcw_core_tb is
     -- Clock period
     constant CLK_PERIOD_ADI9361 : time := 16.28 ns;
     constant CLK_PERIOD_SYS     : time := 10 ns;
@@ -70,7 +70,7 @@ begin
     l_clk      <= not l_clk after CLK_PERIOD_ADI9361/2;
     s_axi_aclk <= not s_axi_aclk after CLK_PERIOD_SYS/2;
     -- ==========================================================================
-    rx_tap_inst : entity work.rx_tap
+    fmcw_core_inst : entity work.fmcw_core
         generic map(
             G_DATA_WIDTH => G_DATA_WIDTH
         )
