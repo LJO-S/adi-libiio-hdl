@@ -247,8 +247,36 @@ ad_add_decimation_filter "rx_fir_decimator" 8 2 1 {61.44} {61.44} \
 ad_ip_instance xlslice decim_slice
 ad_ip_instance util_cpack2 cpack
 
-# ---- custom RX tap (VHDL module reference) ----------------------------
-add_files -norecurse "$ad_hdl_dir/projects/e200/src/fmcw_core.vhd"
+# ---- custom FMCW core ----------------------------
+# Define a recursive search procedure
+proc find_files {dir pattern} {
+    # 1. Find files in the current directory that match the pattern
+    set files [glob -nocomplain -directory $dir $pattern]
+
+    # 2. Find all subdirectories in the current directory
+    set subdirs [glob -nocomplain -directory $dir -type d *]
+
+    # 3. Loop through subdirectories and call this procedure recursively,
+    #    skipping "test" directories to avoid picking up testbench syntax
+    foreach subdir $subdirs {
+        if {[file tail $subdir] eq "test"} {
+            continue
+        }
+        set files [concat $files [find_files $subdir $pattern]]
+    }
+
+    return $files
+}
+
+set custom_vhdl_files [find_files $ad_hdl_dir/projects/e200/src/ "*.vhd"]
+
+if {[llength $custom_vhdl_files] > 0} {
+    add_files -norecurse $custom_vhdl_files
+    set_property FILE_TYPE "VHDL 2008" [get_files $custom_vhdl_files]
+} else {
+    puts "ERROR: No VHDL files found in $ad_hdl_dir/projects/e200/src/"
+    exit 1
+}
 create_bd_cell -type module -reference fmcw_core fmcw_core_0
 # -----------------------------------------------------------------------
 
@@ -278,38 +306,60 @@ ad_connect axi_ad9361/adc_valid_q0 rx_fir_decimator/valid_in_1
 ad_connect axi_ad9361/adc_enable_q0 rx_fir_decimator/enable_in_1
 ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
 
-# ---- custom RX tap (VHDL module reference) ----------------------------
+# ---------------------- custom FMCW core ----------------------
+# generics
+set_property CONFIG.G_DDS_INIT_FILE $ad_hdl_dir/projects/e200/src/nco/dds/dds_lut.txt [get_bd_cells fmcw_core_0]
+
 # clock/reset
 ad_connect axi_ad9361/l_clk fmcw_core_0/l_clk
 ad_connect sys_cpu_clk fmcw_core_0/s_axi_aclk
 ad_connect sys_cpu_resetn fmcw_core_0/s_axi_aresetn
 
+#-------------
 # axi
+#-------------
 ad_cpu_interconnect 0x43C10000 fmcw_core_0
 
+#-------------
+# ADC
+#-------------
 # inputs: Rx1 from decimator
-ad_connect fmcw_core_0/i_data_0 rx_fir_decimator/data_out_0
-ad_connect fmcw_core_0/i_data_1 rx_fir_decimator/data_out_1
-ad_connect fmcw_core_0/i_enable_0 rx_fir_decimator/enable_out_0
-ad_connect fmcw_core_0/i_enable_1 rx_fir_decimator/enable_out_1
-ad_connect fmcw_core_0/i_valid rx_fir_decimator/valid_out_0
+ad_connect fmcw_core_0/i_adc_data_0 rx_fir_decimator/data_out_0
+ad_connect fmcw_core_0/i_adc_data_1 rx_fir_decimator/data_out_1
+ad_connect fmcw_core_0/i_adc_enable_0 rx_fir_decimator/enable_out_0
+ad_connect fmcw_core_0/i_adc_enable_1 rx_fir_decimator/enable_out_1
+ad_connect fmcw_core_0/i_adc_valid rx_fir_decimator/valid_out_0
 
 # inputs: Rx2 straight from axi_ad9361
-ad_connect fmcw_core_0/i_data_2 axi_ad9361/adc_data_i1
-ad_connect fmcw_core_0/i_data_3 axi_ad9361/adc_data_q1
-ad_connect fmcw_core_0/i_enable_2 axi_ad9361/adc_enable_i1
-ad_connect fmcw_core_0/i_enable_3 axi_ad9361/adc_enable_q1
+ad_connect fmcw_core_0/i_adc_data_2 axi_ad9361/adc_data_i1
+ad_connect fmcw_core_0/i_adc_data_3 axi_ad9361/adc_data_q1
+ad_connect fmcw_core_0/i_adc_enable_2 axi_ad9361/adc_enable_i1
+ad_connect fmcw_core_0/i_adc_enable_3 axi_ad9361/adc_enable_q1
 
-# outputs: everything into cpack
-ad_connect cpack/fifo_wr_data_0 fmcw_core_0/o_data_0
-ad_connect cpack/fifo_wr_data_1 fmcw_core_0/o_data_1
-ad_connect cpack/fifo_wr_data_2 fmcw_core_0/o_data_2
-ad_connect cpack/fifo_wr_data_3 fmcw_core_0/o_data_3
-ad_connect cpack/enable_0 fmcw_core_0/o_enable_0
-ad_connect cpack/enable_1 fmcw_core_0/o_enable_1
-ad_connect cpack/enable_2 fmcw_core_0/o_enable_2
-ad_connect cpack/enable_3 fmcw_core_0/o_enable_3
-ad_connect cpack/fifo_wr_en fmcw_core_0/o_valid
+# ADC outputs: everything into cpack
+ad_connect cpack/fifo_wr_data_0 fmcw_core_0/o_adc_data_0
+ad_connect cpack/fifo_wr_data_1 fmcw_core_0/o_adc_data_1
+ad_connect cpack/fifo_wr_data_2 fmcw_core_0/o_adc_data_2
+ad_connect cpack/fifo_wr_data_3 fmcw_core_0/o_adc_data_3
+ad_connect cpack/enable_0 fmcw_core_0/o_adc_enable_0
+ad_connect cpack/enable_1 fmcw_core_0/o_adc_enable_1
+ad_connect cpack/enable_2 fmcw_core_0/o_adc_enable_2
+ad_connect cpack/enable_3 fmcw_core_0/o_adc_enable_3
+ad_connect cpack/fifo_wr_en fmcw_core_0/o_adc_valid
+
+#-------------
+# DAC
+#-------------
+ad_connect axi_ad9361/dac_valid_i0 fmcw_core_0/i_dac_valid_0
+ad_connect fmcw_core_0/i_dac_data_0 tx_fir_interpolator/data_out_0
+ad_connect fmcw_core_0/i_dac_data_1 tx_fir_interpolator/data_out_1
+ad_connect axi_ad9361/dac_data_i0 fmcw_core_0/o_dac_data_0
+ad_connect axi_ad9361/dac_data_q0 fmcw_core_0/o_dac_data_1
+
+#-------------
+# TDD SYNC
+#-------------
+ad_connect fmcw_core_0/o_dma_sync axi_ad9361_adc_dma/sync
 
 # -----------------------------------------------------------------------
 
@@ -335,10 +385,10 @@ ad_connect axi_ad9361/l_clk tx_fir_interpolator/aclk
 
 ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
 ad_connect axi_ad9361/dac_valid_i0 tx_fir_interpolator/dac_valid_0
-ad_connect axi_ad9361/dac_data_i0 tx_fir_interpolator/data_out_0
 ad_connect axi_ad9361/dac_enable_q0 tx_fir_interpolator/dac_enable_1
 ad_connect axi_ad9361/dac_valid_q0 tx_fir_interpolator/dac_valid_1
-ad_connect axi_ad9361/dac_data_q0 tx_fir_interpolator/data_out_1
+# ad_connect axi_ad9361/dac_data_i0 tx_fir_interpolator/data_out_0
+# ad_connect axi_ad9361/dac_data_q0 tx_fir_interpolator/data_out_1
 
 ad_connect  axi_ad9361/l_clk tx_upack/clk
 
@@ -401,7 +451,8 @@ ad_connect logic_inv/Res  axi_tdd_0/resetn
 ad_connect axi_ad9361/l_clk axi_tdd_0/clk
 ad_connect axi_tdd_0/sync_in tdd_ext_sync
 ad_connect axi_tdd_0/tdd_channel_0 txdata_o
-ad_connect axi_tdd_0/tdd_channel_1 axi_ad9361_adc_dma/sync
+# ad_connect axi_tdd_0/tdd_channel_1 axi_ad9361_adc_dma/sync
+ad_connect axi_tdd_0/tdd_channel_1 fmcw_core_0/i_tdd_sync
 
 ad_connect  logic_or_1/Op1  axi_ad9361/rst
 ad_connect  logic_or_1/Op2  axi_tdd_0/tdd_channel_2

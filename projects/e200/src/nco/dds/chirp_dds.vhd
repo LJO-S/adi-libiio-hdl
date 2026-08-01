@@ -14,7 +14,7 @@ entity chirp_dds is
         G_DATA_WIDTH        : natural := 16;
         G_ACCUMULATOR_WIDTH : natural := 32;
         G_LUT_ADDR_WIDTH    : natural := 12; -- each bit is 6.02 dB of spur suppression
-        G_INIT_FILE         : string  := "/mnt/tools/projects/fpga/audio-spectrum-analyzer/test/vunit_out/test_output/lib.dds_tb.multiple_freqs.auto_4ad541caeccf4f04928dc3259fd0cbb8dcddd140/dds_lut.txt"
+        G_INIT_FILE         : string
     );
     port (
         clk    : in std_logic;
@@ -22,6 +22,7 @@ entity chirp_dds is
         -- Input
         i_cfg_ftw_start : in std_logic_vector(G_ACCUMULATOR_WIDTH - 1 downto 0);
         i_cfg_ftw_incr  : in std_logic_vector(G_ACCUMULATOR_WIDTH - 1 downto 0);
+        i_cfg_ftw_hold  : in std_logic;
         i_cfg_reset     : in std_logic;
         -- Input
         i_valid : in std_logic;
@@ -39,12 +40,9 @@ architecture rtl of chirp_dds is
     --------------------
     constant C_LUT_SIZE               : natural                                    := 2 ** G_LUT_ADDR_WIDTH;
     constant C_QUADRATURE_PHASE_SHIFT : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0) := (G_ACCUMULATOR_WIDTH - 2 => '1', others => '0');
-    constant C_TUNING_FRAC_WIDTH      : integer                                    := 14;
     --------------------
     -- Types
     --------------------
-    type t_array_slv is array (natural range <>) of std_logic_vector;
-    type t_array_of_array_slv is array (natural range <>) of t_array_slv;
     --------------------
     -- Functions
     --------------------
@@ -152,10 +150,11 @@ begin
     p_freq_phase_acc : process (clk)
     begin
         if rising_edge(clk) then
-            -- TODO should this be gated on i_valid?
             if (i_valid = '1') then
                 -- Frequency
-                r_ftw_incr <= r_ftw_incr + unsigned(i_cfg_ftw_incr);
+                if (i_cfg_ftw_hold /= '1') then
+                    r_ftw_incr <= r_ftw_incr + unsigned(i_cfg_ftw_incr);
+                end if;
                 if (i_cfg_reset = '1') then
                     r_ftw_incr <= unsigned(i_cfg_ftw_start);
                 end if;
@@ -247,10 +246,13 @@ begin
     p_map_output : process (clk)
     begin
         if rising_edge(clk) then
-            r_valid_out      <= w_lut_valid_out_i;
-            r_data_out_i     <= std_logic_vector(f_lut_data_map(r_quadrant_sel_i_d4, signed(w_lut_data_out_i)));
-            r_data_out_q     <= std_logic_vector(f_lut_data_map(r_quadrant_sel_q_d3, signed(w_lut_data_out_q)));
-            r_new_period_out <= r_new_period_d5;
+            r_valid_out <= '0';
+            if (w_lut_valid_out_i = '1') then
+                r_valid_out      <= '1';
+                r_new_period_out <= r_new_period_d5;
+                r_data_out_i     <= std_logic_vector(f_lut_data_map(r_quadrant_sel_i_d4, signed(w_lut_data_out_i)));
+                r_data_out_q     <= std_logic_vector(f_lut_data_map(r_quadrant_sel_q_d3, signed(w_lut_data_out_q)));
+            end if;
         end if;
     end process p_map_output;
     -- =======================================================================

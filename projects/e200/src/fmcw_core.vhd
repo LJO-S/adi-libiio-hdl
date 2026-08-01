@@ -6,7 +6,8 @@ use ieee.numeric_std.all;
 
 entity fmcw_core is
     generic (
-        G_DATA_WIDTH : natural := 16
+        G_DATA_WIDTH    : natural := 16;
+        G_DDS_INIT_FILE : string
     );
     port (
         l_clk : in std_logic; -- axi_ad9361 l_clk
@@ -71,16 +72,12 @@ entity fmcw_core is
         -- DAC
         --------------------------
         -- from tx_fir_interpolator
-        i_dac_valid_0  : in std_logic;
-        i_dac_data_0   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        i_dac_data_1   : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        i_dac_enable_0 : in std_logic;
-        i_dac_enable_1 : in std_logic;
+        i_dac_valid_0 : in std_logic;
+        i_dac_data_0  : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_dac_data_1  : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         -- to axi_ad9361
-        o_dac_data_0   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_dac_data_1   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_dac_enable_0 : out std_logic;
-        o_dac_enable_1 : out std_logic;
+        o_dac_data_0 : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_dac_data_1 : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         -- DMA sync mux
         i_tdd_sync : in std_logic; -- from axi_tdd_0 (tdd_channel_1)
         o_dma_sync : out std_logic -- to axi_ad9361_adc_dma (sync)
@@ -114,9 +111,9 @@ architecture rtl of fmcw_core is
     signal r_dechirp_dly : std_logic_vector(31 downto 0) := (others => '0');
     signal r_decim_sel   : std_logic_vector(31 downto 0) := (others => '0');
     signal r_if_sel      : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_commit_slv  : std_logic_vector(31 downto 0) := (others => '0');
     signal r_commit_a    : std_logic                     := '0';
 
+    signal r_chirp_counter           : unsigned(31 downto 0) := (others => '0');
     signal r_chirp_counter_gray_a    : unsigned(31 downto 0) := (others => '0');
     signal r_chirp_counter_gray_meta : unsigned(31 downto 0) := (others => '0');
     signal r_chirp_counter_gray_b    : unsigned(31 downto 0) := (others => '0');
@@ -138,7 +135,6 @@ architecture rtl of fmcw_core is
     signal w_chirp_gen_data_out_valid      : std_logic;
     signal w_chirp_gen_data_out_new_period : std_logic;
     signal w_chirp_gen_cfg_ready_out       : std_logic;
-
     -------------
     -- Attributes
     -------------
@@ -181,7 +177,7 @@ architecture rtl of fmcw_core is
 begin
     -- ==========================================================================
     -- Combinatorial
-    w_commit_re <= r_commit_b and not(r_commit_b_d1);
+    w_commit_re <= r_commit_b xor r_commit_b_d1;
     -- Axi connections
     s_axi_rvalid  <= r_rvalid;
     s_axi_arready <= r_arready;
@@ -286,7 +282,7 @@ begin
                         r_sweep_len <= s_axi_wdata;
                         -- when x"1C" => chirp count
                     when x"20" =>
-                        r_commit_slv <= s_axi_wdata;
+                        r_commit_a <= not(r_commit_a);
                     when x"24" =>
                         r_dechirp_dly <= s_axi_wdata;
                     when x"28" =>
@@ -347,13 +343,6 @@ begin
         end if;
     end process p_cdc_b;
     -- ==========================================================================
-    p_main_axiclk : process (s_axi_aclk)
-    begin
-        if rising_edge(s_axi_aclk) then
-            r_commit_a <= or(r_commit_slv);
-        end if;
-    end process p_main_axiclk;
-    -- ==========================================================================
     p_main_lclk : process (l_clk)
     begin
         if rising_edge(l_clk) then
@@ -362,6 +351,7 @@ begin
             -- ---------------------------------------
             -- ADC
             o_adc_valid    <= i_adc_valid;
+            o_adc_data0    <= i_adc_data_0;
             o_adc_data1    <= i_adc_data_1;
             o_adc_data2    <= i_adc_data_2;
             o_adc_data3    <= i_adc_data_3;
@@ -370,31 +360,28 @@ begin
             o_adc_enable_2 <= i_adc_enable_2;
             o_adc_enable_3 <= i_adc_enable_3;
             -- DAC
-            o_dac_data_0   <= i_dac_data_0;
-            o_dac_data_1   <= i_dac_data_1;
-            o_dac_enable_0 <= i_dac_enable_0;
-            o_dac_enable_1 <= i_dac_enable_1;
+            o_dac_data_0 <= i_dac_data_0;
+            o_dac_data_1 <= i_dac_data_1;
             -- TDD
             o_dma_sync <= i_tdd_sync;
 
             -- ---------------------------------------
             -- Mux ADC data
             -- ---------------------------------------
-            if (r_ramp_en /= '1') then
-                o_adc_data0 <= i_adc_data_0;
+            if (r_ramp_en = '1') then
+                o_adc_data0 <= std_logic_vector(r_valid_counter_a(o_adc_data0'range));
             elsif (r_rx_dbg_mux = '1') then
                 o_adc_data0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data0'range));
-            else
-                o_adc_data0 <= std_logic_vector(r_valid_counter_a(o_adc_data0'range));
+                o_adc_data1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data1'range));
             end if;
 
             -- ---------------------------------------
-            -- Mux DACdata
+            -- Mux DAC data
             -- ---------------------------------------
             if (r_tx_src = '1') then
                 -- TODO when are these supposed to be clocked out? Dont we need a valid signal??
                 o_dac_data_0 <= w_chirp_gen_data_out_re(o_dac_data_0'range);
-                o_dac_data_1 <= w_chirp_gen_data_out_re(o_dac_data_1'range);
+                o_dac_data_1 <= w_chirp_gen_data_out_im(o_dac_data_1'range);
             end if;
 
             -- ---------------------------------------
@@ -424,7 +411,8 @@ begin
             -- Chirp counter
             -- ---------------------------------------
             if (w_chirp_gen_data_out_valid = '1') and (w_chirp_gen_data_out_new_period = '1') then
-                r_chirp_counter_gray_a <= f_bin2gray(r_chirp_counter_gray_a + 1);
+                r_chirp_counter        <= r_chirp_counter + 1;
+                r_chirp_counter_gray_a <= f_bin2gray(r_chirp_counter + 1);
             end if;
 
             -- ---------------------------------------
@@ -433,25 +421,29 @@ begin
             if (r_sync_src = '1') then
                 o_dma_sync <= w_chirp_gen_data_out_new_period;
             end if;
+
         end if;
     end process p_main_lclk;
     -- ==========================================================================
     chirp_generator_inst : entity work.chirp_generator
         generic map(
             G_DATA_WIDTH => G_DATA_WIDTH,
-            G_INIT_FILE  => G_INIT_FILE
+            G_INIT_FILE  => G_DDS_INIT_FILE
         )
         port map
         (
-            l_clk             => l_clk,
-            enable            => r_nco_en,
+            l_clk  => l_clk,
+            enable => r_nco_en,
+            -- Config
             i_cfg_ftw_start   => r_ftw_start,
             i_cfg_ftw_slope   => r_ftw_slope,
             i_cfg_chirp_len   => r_sweep_len,
             i_cfg_triangle_en => r_triangle_en,
             i_cfg_valid       => r_cfg_valid,
             o_cfg_ready       => w_chirp_gen_cfg_ready_out,
-            i_data_request    => i_data_request,
+            -- New sample request
+            i_new_sample_request => i_dac_valid_0,
+            -- Output data
             o_data_re         => w_chirp_gen_data_out_re,
             o_data_im         => w_chirp_gen_data_out_im,
             o_data_valid      => w_chirp_gen_data_out_valid,
