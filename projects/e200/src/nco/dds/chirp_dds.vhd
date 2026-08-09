@@ -104,46 +104,46 @@ architecture rtl of chirp_dds is
     --------------------
     -- Signals
     --------------------
-    signal r_ftw_incr             : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0)  := (others => '0');
-    signal r_phase_accumulator    : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0)  := (others => '0');
-    signal r_phase_accumulator_q  : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0)  := (others => '0');
-    signal r_phase_acc_valid      : std_logic                                   := '0';
-    signal r_quadrant_sel_i       : unsigned(1 downto 0)                        := (others => '0');
-    signal r_quadrant_sel_q       : unsigned(1 downto 0)                        := (others => '0');
-    signal r_lut_addr_i           : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
-    signal r_lut_addr_q           : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
-    signal r_lut_addr_valid       : std_logic                                   := '0';
-    signal r_lut_addr_i_d1        : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
-    signal r_quadrant_sel_i_d1    : unsigned(1 downto 0)                        := (others => '0');
-    signal r_quadrant_sel_q_d1    : unsigned(1 downto 0)                        := (others => '0');
-    signal r_quadrant_sel_i_d2    : unsigned(1 downto 0)                        := (others => '0');
-    signal r_quadrant_sel_q_d2    : unsigned(1 downto 0)                        := (others => '0');
-    signal r_lut_addr_i_effective : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
-    signal r_lut_addr_q_effective : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
-    signal r_lut_addr_valid_d1    : std_logic                                   := '0';
-    signal r_lut_addr_valid_d2    : std_logic                                   := '0';
-    signal r_quadrant_sel_i_d3    : unsigned(1 downto 0)                        := (others => '0');
-    signal r_quadrant_sel_q_d3    : unsigned(1 downto 0)                        := (others => '0');
-    signal r_quadrant_sel_i_d4    : unsigned(1 downto 0)                        := (others => '0');
-    signal w_lut_data_out_i       : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal w_lut_data_out_q       : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal w_lut_valid_out_i      : std_logic                                   := '0';
-    signal r_valid_out            : std_logic                                   := '0';
-    signal r_data_out_i           : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_data_out_q           : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_new_period           : std_logic                                   := '0';
-    signal r_new_period_d1        : std_logic                                   := '0';
-    signal r_new_period_d2        : std_logic                                   := '0';
-    signal r_new_period_d3        : std_logic                                   := '0';
-    signal r_new_period_d4        : std_logic                                   := '0';
-    signal r_new_period_d5        : std_logic                                   := '0';
-    signal r_new_period_out       : std_logic                                   := '0';
+    signal r_ftw_incr               : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0)  := (others => '0');
+    signal r_phase_accumulator      : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0)  := (others => '0');
+    signal r_phase_accumulator_cos  : unsigned(G_ACCUMULATOR_WIDTH - 1 downto 0)  := (others => '0');
+    signal r_phase_acc_valid        : std_logic                                   := '0';
+    signal r_quadrant_sel_sin       : unsigned(1 downto 0)                        := (others => '0');
+    signal r_quadrant_sel_cos       : unsigned(1 downto 0)                        := (others => '0');
+    signal r_lut_addr_sin           : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
+    signal r_lut_addr_cos           : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
+    signal r_lut_addr_valid         : std_logic                                   := '0';
+    signal r_lut_addr_sin_d1        : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
+    signal r_quadrant_sel_sin_d1    : unsigned(1 downto 0)                        := (others => '0');
+    signal r_quadrant_sel_cos_d1    : unsigned(1 downto 0)                        := (others => '0');
+    signal r_quadrant_sel_sin_d2    : unsigned(1 downto 0)                        := (others => '0');
+    signal r_quadrant_sel_cos_d2    : unsigned(1 downto 0)                        := (others => '0');
+    signal r_lut_addr_sin_effective : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
+    signal r_lut_addr_cos_effective : unsigned(G_LUT_ADDR_WIDTH - 1 downto 0)     := (others => '0');
+    signal r_lut_addr_valid_d1      : std_logic                                   := '0';
+    signal r_lut_addr_valid_d2      : std_logic                                   := '0';
+    signal r_quadrant_sel_sin_d3    : unsigned(1 downto 0)                        := (others => '0');
+    signal r_quadrant_sel_cos_d3    : unsigned(1 downto 0)                        := (others => '0');
+    signal r_quadrant_sel_sin_d4    : unsigned(1 downto 0)                        := (others => '0');
+    signal w_lut_data_out_sin       : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal w_lut_data_out_cos       : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal w_lut_valid_out_sin      : std_logic                                   := '0';
+    signal r_valid_out              : std_logic                                   := '0';
+    signal r_data_out_cos           : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_data_out_sin           : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_new_period             : std_logic                                   := '0';
+    signal r_new_period_d1          : std_logic                                   := '0';
+    signal r_new_period_d2          : std_logic                                   := '0';
+    signal r_new_period_d3          : std_logic                                   := '0';
+    signal r_new_period_d4          : std_logic                                   := '0';
+    signal r_new_period_d5          : std_logic                                   := '0';
+    signal r_new_period_out         : std_logic                                   := '0';
 begin
     -- =======================================================================
     -- Combinatorial
     o_valid      <= r_valid_out;
-    o_data_i     <= r_data_out_i;
-    o_data_q     <= r_data_out_q;
+    o_data_i     <= r_data_out_cos;
+    o_data_q     <= r_data_out_sin;
     o_new_period <= r_new_period_out;
     -- =======================================================================
     -- Freq/Phase Accumulator
@@ -179,45 +179,45 @@ begin
             -----------------
             -- In-phase address and quadrature address are derived from the phase accumulator
             -- The quadrature address is offset by 90 degrees (1/4 of the LUT size) to produce the quadrature output
-            r_quadrant_sel_i      <= r_phase_accumulator(r_phase_accumulator'high downto r_phase_accumulator'high - 1);
-            r_lut_addr_i          <= r_phase_accumulator(r_phase_accumulator'high - 2 downto r_phase_accumulator'high - 2 - G_LUT_ADDR_WIDTH + 1);
-            r_phase_accumulator_q <= r_phase_accumulator - C_QUADRATURE_PHASE_SHIFT; -- Shift phase by 90 degrees for quadrature
-            r_lut_addr_valid      <= r_phase_acc_valid;
-            r_new_period_d1       <= r_new_period;
+            r_quadrant_sel_sin      <= r_phase_accumulator(r_phase_accumulator'high downto r_phase_accumulator'high - 1);
+            r_lut_addr_sin          <= r_phase_accumulator(r_phase_accumulator'high - 2 downto r_phase_accumulator'high - 2 - G_LUT_ADDR_WIDTH + 1);
+            r_phase_accumulator_cos <= r_phase_accumulator + C_QUADRATURE_PHASE_SHIFT; -- Shift phase by +90 degrees for quadrature
+            r_lut_addr_valid        <= r_phase_acc_valid;
+            r_new_period_d1         <= r_new_period;
             -----------------
             -- PIPE 1
             -----------------
             -- Get quadrature index
-            r_lut_addr_i_d1     <= r_lut_addr_i;
-            r_quadrant_sel_i_d1 <= r_quadrant_sel_i;
-            r_quadrant_sel_q    <= r_phase_accumulator_q(r_phase_accumulator_q'high downto r_phase_accumulator_q'high - 1);
-            r_lut_addr_q        <= r_phase_accumulator_q(r_phase_accumulator_q'high - 2 downto r_phase_accumulator_q'high - 2 - G_LUT_ADDR_WIDTH + 1);
-            r_lut_addr_valid_d1 <= r_lut_addr_valid;
-            r_new_period_d2     <= r_new_period_d1;
+            r_lut_addr_sin_d1     <= r_lut_addr_sin;
+            r_quadrant_sel_sin_d1 <= r_quadrant_sel_sin;
+            r_quadrant_sel_cos    <= r_phase_accumulator_cos(r_phase_accumulator_cos'high downto r_phase_accumulator_cos'high - 1);
+            r_lut_addr_cos        <= r_phase_accumulator_cos(r_phase_accumulator_cos'high - 2 downto r_phase_accumulator_cos'high - 2 - G_LUT_ADDR_WIDTH + 1);
+            r_lut_addr_valid_d1   <= r_lut_addr_valid;
+            r_new_period_d2       <= r_new_period_d1;
             -----------------
             -- PIPE 2
             -----------------
             -- Map the LUT addresses based on the quadrant to get the effective LUT address for sine values
-            r_quadrant_sel_i_d2    <= r_quadrant_sel_i_d1;
-            r_quadrant_sel_q_d1    <= r_quadrant_sel_q;
-            r_lut_addr_i_effective <= f_lut_idx_map(r_quadrant_sel_i_d1, r_lut_addr_i_d1);
-            r_lut_addr_q_effective <= f_lut_idx_map(r_quadrant_sel_q, r_lut_addr_q);
-            r_lut_addr_valid_d2    <= r_lut_addr_valid_d1;
-            r_new_period_d3        <= r_new_period_d2;
+            r_quadrant_sel_sin_d2    <= r_quadrant_sel_sin_d1;
+            r_quadrant_sel_cos_d1    <= r_quadrant_sel_cos;
+            r_lut_addr_sin_effective <= f_lut_idx_map(r_quadrant_sel_sin_d1, r_lut_addr_sin_d1);
+            r_lut_addr_cos_effective <= f_lut_idx_map(r_quadrant_sel_cos, r_lut_addr_cos);
+            r_lut_addr_valid_d2      <= r_lut_addr_valid_d1;
+            r_new_period_d3          <= r_new_period_d2;
             -----------------
             -- PIPE 3
             -----------------
             -- Pass the quadrant selection through additional pipeline stages to align with the LUT read latency
-            r_quadrant_sel_i_d3 <= r_quadrant_sel_i_d2;
-            r_quadrant_sel_q_d2 <= r_quadrant_sel_q_d1;
-            r_new_period_d4     <= r_new_period_d3;
+            r_quadrant_sel_sin_d3 <= r_quadrant_sel_sin_d2;
+            r_quadrant_sel_cos_d2 <= r_quadrant_sel_cos_d1;
+            r_new_period_d4       <= r_new_period_d3;
             -----------------
             -- PIPE 4
             -----------------
             -- -//-
-            r_quadrant_sel_i_d4 <= r_quadrant_sel_i_d3;
-            r_quadrant_sel_q_d3 <= r_quadrant_sel_q_d2;
-            r_new_period_d5     <= r_new_period_d4;
+            r_quadrant_sel_sin_d4 <= r_quadrant_sel_sin_d3;
+            r_quadrant_sel_cos_d3 <= r_quadrant_sel_cos_d2;
+            r_new_period_d5       <= r_new_period_d4;
         end if;
     end process p_lut_addresses;
     -- =======================================================================
@@ -232,14 +232,14 @@ begin
         (
             clk => clk,
             -- Port A
-            i_raddr_a => std_logic_vector(r_lut_addr_i_effective),
+            i_raddr_a => std_logic_vector(r_lut_addr_sin_effective),
             i_valid_a => r_lut_addr_valid_d2,
-            o_data_a  => w_lut_data_out_i,
-            o_valid_a => w_lut_valid_out_i,
+            o_data_a  => w_lut_data_out_sin,
+            o_valid_a => w_lut_valid_out_sin,
             -- Port B
-            i_raddr_b => std_logic_vector(r_lut_addr_q_effective),
+            i_raddr_b => std_logic_vector(r_lut_addr_cos_effective),
             i_valid_b => r_lut_addr_valid_d2,
-            o_data_b  => w_lut_data_out_q,
+            o_data_b  => w_lut_data_out_cos,
             o_valid_b => open
         );
     -- =======================================================================
@@ -247,11 +247,11 @@ begin
     begin
         if rising_edge(clk) then
             r_valid_out <= '0';
-            if (w_lut_valid_out_i = '1') then
+            if (w_lut_valid_out_sin = '1') then
                 r_valid_out      <= '1';
                 r_new_period_out <= r_new_period_d5;
-                r_data_out_i     <= std_logic_vector(f_lut_data_map(r_quadrant_sel_i_d4, signed(w_lut_data_out_i)));
-                r_data_out_q     <= std_logic_vector(f_lut_data_map(r_quadrant_sel_q_d3, signed(w_lut_data_out_q)));
+                r_data_out_cos   <= std_logic_vector(f_lut_data_map(r_quadrant_sel_cos_d3, signed(w_lut_data_out_cos)));
+                r_data_out_sin   <= std_logic_vector(f_lut_data_map(r_quadrant_sel_sin_d4, signed(w_lut_data_out_sin)));
             end if;
         end if;
     end process p_map_output;

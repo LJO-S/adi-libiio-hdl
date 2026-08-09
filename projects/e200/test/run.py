@@ -13,6 +13,14 @@ random.seed(42)
 import sys
 
 sys.path.append("../")
+
+
+# ============================================================
+# Helper functions
+def encode(config: dict) -> str:
+    return ", ".join(["%s:%s" % (key, str(config[key])) for key in config])
+
+
 # ============================================================
 # Setup
 cli = VUnitCLI(description="VUnit project with Vivado Synthesis support")

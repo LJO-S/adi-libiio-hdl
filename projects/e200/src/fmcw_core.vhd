@@ -60,10 +60,10 @@ entity fmcw_core is
         -- Output
         -- To util_cpack
         o_adc_valid    : out std_logic;
-        o_adc_data0    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_adc_data1    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_adc_data2    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_adc_data3    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data_0   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data_1   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data_2   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_adc_data_3   : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_adc_enable_0 : out std_logic;
         o_adc_enable_1 : out std_logic;
         o_adc_enable_2 : out std_logic;
@@ -351,10 +351,10 @@ begin
             -- ---------------------------------------
             -- ADC
             o_adc_valid    <= i_adc_valid;
-            o_adc_data0    <= i_adc_data_0;
-            o_adc_data1    <= i_adc_data_1;
-            o_adc_data2    <= i_adc_data_2;
-            o_adc_data3    <= i_adc_data_3;
+            o_adc_data_0   <= i_adc_data_0;
+            o_adc_data_1   <= i_adc_data_1;
+            o_adc_data_2   <= i_adc_data_2;
+            o_adc_data_3   <= i_adc_data_3;
             o_adc_enable_0 <= i_adc_enable_0;
             o_adc_enable_1 <= i_adc_enable_1;
             o_adc_enable_2 <= i_adc_enable_2;
@@ -369,10 +369,10 @@ begin
             -- Mux ADC data
             -- ---------------------------------------
             if (r_ramp_en = '1') then
-                o_adc_data0 <= std_logic_vector(r_valid_counter_a(o_adc_data0'range));
+                o_adc_data_0 <= std_logic_vector(r_valid_counter_a(o_adc_data_0'range));
             elsif (r_rx_dbg_mux = '1') then
-                o_adc_data0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data0'range));
-                o_adc_data1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data1'range));
+                o_adc_data_0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data_0'range));
+                o_adc_data_1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data_1'range));
             end if;
 
             -- ---------------------------------------

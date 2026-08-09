@@ -9,58 +9,94 @@ context vunit_lib.vunit_context;
 
 entity fmcw_core_tb is
     generic (
-        runner_cfg : string
+        runner_cfg  : string;
+        G_TB_CONFIG : string -- TODO TODO TODO this mf will select the slope, start FTW etc
     );
 end;
 
 architecture bench of fmcw_core_tb is
+    -- --------------------
+    -- Vunit config 
+    -- --------------------
+    -- TODO TODO TODO
+    type t_tb_cfg is record
+        nfft    : string;
+        stype   : string;
+        freq    : string;
+        fs      : string;
+        numbits : string;
+        real    : string;
+    end record t_tb_cfg;
+
+    impure function decode (encoded_tb_config : string) return t_tb_cfg is
+    begin
+        return(
+        nfft    => string(get(encoded_tb_config, "nfft")),
+        stype   => string(get(encoded_tb_config, "type")),
+        freq    => string(get(encoded_tb_config, "freq")),
+        fs      => string(get(encoded_tb_config, "fs")),
+        numbits => string(get(encoded_tb_config, "numbits")),
+        real    => string(get(encoded_tb_config, "real"))
+        );
+    end function decode;
+
+    constant C_TB_CONFIG : t_tb_cfg := decode(G_TB_CONFIG);
     -- Clock period
     constant CLK_PERIOD_ADI9361 : time := 16.28 ns;
     constant CLK_PERIOD_SYS     : time := 10 ns;
     constant C_TIMEOUT          : time := 1 us;
     -- Generics
-    constant G_DATA_WIDTH : natural := 16;
+    constant G_DATA_WIDTH    : natural := 16;
+    constant G_DDS_INIT_FILE : string  := output_path(runner_cfg) & "/dds_init.txt"; -- TODO this must be implemented in a script
     -- Ports
-    signal l_clk         : std_logic := '0';
-    signal s_axi_aclk    : std_logic := '0';
-    signal s_axi_aresetn : std_logic := '0';
-    signal s_axi_araddr  : std_logic_vector(7 downto 0);
-    signal s_axi_arprot  : std_logic_vector(2 downto 0);
-    signal s_axi_arvalid : std_logic;
-    signal s_axi_arready : std_logic;
-    signal s_axi_rdata   : std_logic_vector(31 downto 0);
-    signal s_axi_rvalid  : std_logic;
-    signal s_axi_rresp   : std_logic_vector(1 downto 0);
-    signal s_axi_rready  : std_logic;
-    signal s_axi_awaddr  : std_logic_vector(7 downto 0);
-    signal s_axi_awprot  : std_logic_vector(2 downto 0);
-    signal s_axi_awvalid : std_logic;
-    signal s_axi_awready : std_logic;
-    signal s_axi_wdata   : std_logic_vector(31 downto 0);
-    signal s_axi_wstrb   : std_logic_vector(3 downto 0);
-    signal s_axi_wvalid  : std_logic;
-    signal s_axi_wready  : std_logic;
-    signal s_axi_bresp   : std_logic_vector(1 downto 0);
-    signal s_axi_bvalid  : std_logic;
-    signal s_axi_bready  : std_logic;
-    signal i_valid       : std_logic;
-    signal i_data_0      : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal i_data_1      : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal i_enable_0    : std_logic;
-    signal i_enable_1    : std_logic;
-    signal i_data_2      : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal i_data_3      : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal i_enable_2    : std_logic;
-    signal i_enable_3    : std_logic;
-    signal o_valid       : std_logic;
-    signal o_data_0      : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal o_data_1      : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal o_data_2      : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal o_data_3      : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal o_enable_0    : std_logic;
-    signal o_enable_1    : std_logic;
-    signal o_enable_2    : std_logic;
-    signal o_enable_3    : std_logic;
+    signal l_clk          : std_logic := '0';
+    signal s_axi_aclk     : std_logic := '0';
+    signal s_axi_aresetn  : std_logic := '1';
+    signal s_axi_araddr   : std_logic_vector(7 downto 0);
+    signal s_axi_arprot   : std_logic_vector(2 downto 0);
+    signal s_axi_arvalid  : std_logic;
+    signal s_axi_arready  : std_logic;
+    signal s_axi_rdata    : std_logic_vector(31 downto 0);
+    signal s_axi_rvalid   : std_logic;
+    signal s_axi_rresp    : std_logic_vector(1 downto 0);
+    signal s_axi_rready   : std_logic;
+    signal s_axi_awaddr   : std_logic_vector(7 downto 0);
+    signal s_axi_awprot   : std_logic_vector(2 downto 0);
+    signal s_axi_awvalid  : std_logic;
+    signal s_axi_awready  : std_logic;
+    signal s_axi_wdata    : std_logic_vector(31 downto 0);
+    signal s_axi_wstrb    : std_logic_vector(3 downto 0);
+    signal s_axi_wvalid   : std_logic;
+    signal s_axi_wready   : std_logic;
+    signal s_axi_bresp    : std_logic_vector(1 downto 0);
+    signal s_axi_bvalid   : std_logic;
+    signal s_axi_bready   : std_logic;
+    signal i_adc_valid    : std_logic;
+    signal i_adc_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_adc_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_adc_enable_0 : std_logic;
+    signal i_adc_enable_1 : std_logic;
+    signal i_adc_data_2   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_adc_data_3   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_adc_enable_2 : std_logic;
+    signal i_adc_enable_3 : std_logic;
+    signal o_adc_valid    : std_logic;
+    signal o_adc_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal o_adc_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal o_adc_data_2   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal o_adc_data_3   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal o_adc_enable_0 : std_logic;
+    signal o_adc_enable_1 : std_logic;
+    signal o_adc_enable_2 : std_logic;
+    signal o_adc_enable_3 : std_logic;
+    signal i_dac_valid_0  : std_logic;
+    signal i_dac_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal o_dac_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal o_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_tdd_sync     : std_logic;
+    signal o_dma_sync     : std_logic;
+
     -- Functions
     -------------------------
     -- Procedures
@@ -72,69 +108,74 @@ begin
     -- ==========================================================================
     fmcw_core_inst : entity work.fmcw_core
         generic map(
-            G_DATA_WIDTH => G_DATA_WIDTH
+            G_DATA_WIDTH    => G_DATA_WIDTH,
+            G_DDS_INIT_FILE => G_DDS_INIT_FILE
         )
         port map
         (
-            l_clk         => l_clk,
-            s_axi_aclk    => s_axi_aclk,
-            s_axi_aresetn => s_axi_aresetn,
-            s_axi_araddr  => s_axi_araddr,
-            s_axi_arprot  => s_axi_arprot,
-            s_axi_arvalid => s_axi_arvalid,
-            s_axi_arready => s_axi_arready,
-            s_axi_rdata   => s_axi_rdata,
-            s_axi_rvalid  => s_axi_rvalid,
-            s_axi_rresp   => s_axi_rresp,
-            s_axi_rready  => s_axi_rready,
-            s_axi_awaddr  => s_axi_awaddr,
-            s_axi_awprot  => s_axi_awprot,
-            s_axi_awvalid => s_axi_awvalid,
-            s_axi_awready => s_axi_awready,
-            s_axi_wdata   => s_axi_wdata,
-            s_axi_wstrb   => s_axi_wstrb,
-            s_axi_wvalid  => s_axi_wvalid,
-            s_axi_wready  => s_axi_wready,
-            s_axi_bresp   => s_axi_bresp,
-            s_axi_bvalid  => s_axi_bvalid,
-            s_axi_bready  => s_axi_bready,
-            i_valid       => i_valid,
-            i_data_0      => i_data_0,
-            i_data_1      => i_data_1,
-            i_enable_0    => i_enable_0,
-            i_enable_1    => i_enable_1,
-            i_data_2      => i_data_2,
-            i_data_3      => i_data_3,
-            i_enable_2    => i_enable_2,
-            i_enable_3    => i_enable_3,
-            o_valid       => o_valid,
-            o_data_0      => o_data_0,
-            o_data_1      => o_data_1,
-            o_data_2      => o_data_2,
-            o_data_3      => o_data_3,
-            o_enable_0    => o_enable_0,
-            o_enable_1    => o_enable_1,
-            o_enable_2    => o_enable_2,
-            o_enable_3    => o_enable_3
+            l_clk          => l_clk,
+            s_axi_aclk     => s_axi_aclk,
+            s_axi_aresetn  => s_axi_aresetn,
+            s_axi_araddr   => s_axi_araddr,
+            s_axi_arprot   => s_axi_arprot,
+            s_axi_arvalid  => s_axi_arvalid,
+            s_axi_arready  => s_axi_arready,
+            s_axi_rdata    => s_axi_rdata,
+            s_axi_rvalid   => s_axi_rvalid,
+            s_axi_rresp    => s_axi_rresp,
+            s_axi_rready   => s_axi_rready,
+            s_axi_awaddr   => s_axi_awaddr,
+            s_axi_awprot   => s_axi_awprot,
+            s_axi_awvalid  => s_axi_awvalid,
+            s_axi_awready  => s_axi_awready,
+            s_axi_wdata    => s_axi_wdata,
+            s_axi_wstrb    => s_axi_wstrb,
+            s_axi_wvalid   => s_axi_wvalid,
+            s_axi_wready   => s_axi_wready,
+            s_axi_bresp    => s_axi_bresp,
+            s_axi_bvalid   => s_axi_bvalid,
+            s_axi_bready   => s_axi_bready,
+            i_adc_valid    => i_adc_valid,
+            i_adc_data_0   => i_adc_data_0,
+            i_adc_data_1   => i_adc_data_1,
+            i_adc_enable_0 => i_adc_enable_0,
+            i_adc_enable_1 => i_adc_enable_1,
+            i_adc_data_2   => i_adc_data_2,
+            i_adc_data_3   => i_adc_data_3,
+            i_adc_enable_2 => i_adc_enable_2,
+            i_adc_enable_3 => i_adc_enable_3,
+            o_adc_valid    => o_adc_valid,
+            o_adc_data_0   => o_adc_data_0,
+            o_adc_data_1   => o_adc_data_1,
+            o_adc_data_2   => o_adc_data_2,
+            o_adc_data_3   => o_adc_data_3,
+            o_adc_enable_0 => o_adc_enable_0,
+            o_adc_enable_1 => o_adc_enable_1,
+            o_adc_enable_2 => o_adc_enable_2,
+            o_adc_enable_3 => o_adc_enable_3,
+            i_dac_valid_0  => i_dac_valid_0,
+            i_dac_data_0   => i_dac_data_0,
+            i_dac_data_1   => i_dac_data_1,
+            o_dac_data_0   => o_dac_data_0,
+            o_dac_data_1   => o_dac_data_1,
+            i_tdd_sync     => i_tdd_sync,
+            o_dma_sync     => o_dma_sync
         );
+
     -- ==========================================================================
-    -- INPUT DATA
-    process (l_clk)
+    -- ADC data
+    p_adc_data : process (l_clk)
     begin
         if rising_edge(l_clk) then
-            i_enable_0 <= '1';
-            i_enable_1 <= '1';
-            i_enable_2 <= '1';
-            i_enable_3 <= '1';
-            if (i_valid = '0') then
-                i_valid  <= '1';
-                i_data_0 <= std_logic_vector(unsigned(i_data_0));
-                i_data_1 <= std_logic_vector(unsigned(i_data_1) + 1);
-                i_data_2 <= std_logic_vector(unsigned(i_data_2) + 1);
-                i_data_3 <= std_logic_vector(unsigned(i_data_3) + 1);
-            else
-                i_valid <= '0';
-            end if;
+            null;
+        end if;
+    end process;
+    -- ==========================================================================
+    -- DAC data
+    p_dac_data : process (l_clk)
+    begin
+        if rising_edge(l_clk) then
+            null;
         end if;
     end process;
     -- ==========================================================================
@@ -328,17 +369,17 @@ begin
         wait_clock(s_axi_aclk, 10);
         s_axi_aresetn <= '1';
         axi_init;
-        if run("auto") then
+        if run("axi-auto") then
             info("Hello world!");
             -----------------------------
-            -- 1. READ MAGIC -> 0x52585431
+            -- 1. READ MAGIC -> 0x464D4331
             -----------------------------
             axi_read(x"00");
             check(
-            s_axi_rdata = x"52585431",
+            s_axi_rdata = x"464D4331",
             "Mismatch! Actual=" &
             to_hstring(s_axi_rdata) &
-            " vs Expected=0x52585431"
+            " vs Expected=0x464D4331"
             );
 
             -----------------------------
@@ -356,7 +397,7 @@ begin
             -- 3. READ UNMAPPED SPACE (0x10)
             --  Should not hang bus!
             -----------------------------
-            axi_read(x"10");
+            axi_read(x"28");
             check(
             s_axi_rdata = x"DEAD_C0DE",
             "Mismatch! Actual=" &
@@ -387,7 +428,8 @@ begin
             );
             v_integer := to_integer(unsigned(s_axi_rdata));
             for i in 0 to 9 loop
-                wait until rising_edge(i_valid);
+                wait until rising_edge(i_adc_valid
+                );
             end loop;
             wait until rising_edge(s_axi_aclk);
             axi_read(x"0C");
@@ -419,15 +461,15 @@ begin
             );
             -- Check fake data
             wait_clock(l_clk);
-            wait until o_valid = '1' for C_TIMEOUT;
-            v_integer := to_integer(unsigned(o_data_0));
+            wait until o_adc_valid = '1' for C_TIMEOUT;
+            v_integer := to_integer(unsigned(o_adc_data_0));
             for i in 0 to 9 loop
-                wait until rising_edge(i_valid);
+                wait until rising_edge(i_adc_valid);
             end loop;
             check(
-            unsigned(o_data_0) = v_integer,
+            unsigned(o_adc_data_0) = v_integer,
             "Mismatch! Actual=" &
-            integer'image(to_integer(unsigned(o_data_0))) &
+            integer.image(to_integer(unsigned(o_adc_data_0))) &
             " vs Expected=" &
             integer'image(v_integer)
             );
@@ -443,6 +485,14 @@ begin
             axi_write(x"04", x"0000_0000");
             axi_write(x"08", x"0000_0000");
             axi_write(x"0C", x"0000_0000");
+        elsif run("nco-tx-sawtooth") then
+            null;
+        elsif run("nco-tx-triangle") then
+            null;
+        elsif run("commit-atomicity") then
+            null;
+        elsif run("strobe-drop") then
+            null;
         end if;
         test_runner_cleanup(runner);
     end process main;
