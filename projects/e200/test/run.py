@@ -29,8 +29,11 @@ sys.path.append(
         ).resolve()
     )
 )
+# e200/scripts - nco_reference.py's bit-true model + VUnit checker (this file's own sibling dir)
+sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 
 from common.fabric_regs import chirp_ftw
+from nco_reference import nco_checker
 
 
 # ============================================================
@@ -150,21 +153,31 @@ test = testbench.test("auto")
 # duration is picked backwards from the desired sweep length instead.
 TB_FS_HZ = 56.6e6
 TB_BW_HZ = 50e6
-TB_SWEEP_LEN = 1024
-ftw_start, ftw_slope, sweep_len = chirp_ftw(TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ)
-assert sweep_len == TB_SWEEP_LEN
+TB_SWEEP_LEN = 64
 
-config = dict(
-    ftw_start=ftw_start,
-    ftw_slope=ftw_slope,
-    chirp_len=sweep_len,
-    triangle_en=0,
-)
+nco_checker_obj = nco_checker()
 
-test.add_config(
-    name="basic",
-    generics=dict(G_TB_CONFIG=encode(config)),
-)
+for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
+    ftw_start, ftw_slope, sweep_len = chirp_ftw(TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ)
+    assert sweep_len == TB_SWEEP_LEN
+
+    config = dict(
+        ftw_start=ftw_start,
+        ftw_slope=ftw_slope,
+        chirp_len=sweep_len,
+        triangle_en=triangle_en,
+        # More than one period, so the wraparound (and for triangle, the
+        # leg turnaround too) is actually exercised, not just the first
+        # sweep from a clean reset.
+        capture_samples=2 * sweep_len + 4,
+    )
+
+    test.add_config(
+        name=name,
+        generics=dict(G_TB_CONFIG=encode(config)),
+        pre_config=nco_checker_obj.pre_config_wrapper(),
+        post_check=nco_checker_obj.post_check_wrapper(a_cfg=config),
+    )
 # ============================================================
 VU.add_compile_option("modelsim.vcom_flags", ["+acc=npr", '+cover="sbcef'])
 # ============================================================

@@ -3,6 +3,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use ieee.math_real.all;
+use std.textio.all;
 --
 library vunit_lib;
 context vunit_lib.vunit_context;
@@ -16,22 +17,24 @@ end;
 
 architecture bench of fmcw_core_tb is
     -- --------------------
-    -- Vunit config 
+    -- Vunit config
     -- --------------------
     type t_tb_cfg is record
-        ftw_start   : string;
-        ftw_slope   : string;
-        chirp_len   : string;
-        triangle_en : string;
+        ftw_start       : string;
+        ftw_slope       : string;
+        chirp_len       : string;
+        triangle_en     : string;
+        capture_samples : string;
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
     begin
         return(
-        ftw_start   => string(get(encoded_tb_config, "ftw_start")),
-        ftw_slope   => string(get(encoded_tb_config, "ftw_slope")),
-        chirp_len   => string(get(encoded_tb_config, "chirp_len")),
-        triangle_en => string(get(encoded_tb_config, "triangle_en"))
+        ftw_start       => string(get(encoded_tb_config, "ftw_start")),
+        ftw_slope       => string(get(encoded_tb_config, "ftw_slope")),
+        chirp_len       => string(get(encoded_tb_config, "chirp_len")),
+        triangle_en     => string(get(encoded_tb_config, "triangle_en")),
+        capture_samples => string(get(encoded_tb_config, "capture_samples"))
         );
     end function decode;
 
@@ -374,6 +377,9 @@ begin
         end procedure;
 
         variable v_integer : integer;
+        variable v_ctrl    : integer;
+        variable v_line    : line;
+        file v_output_file : text open write_mode is output_path(runner_cfg) & "/output_data.txt";
     begin
         test_runner_setup(runner, runner_cfg);
         wait_clock(s_axi_aclk, 10);
@@ -502,13 +508,39 @@ begin
             axi_write(x"10", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.ftw_start), 32)));
             axi_write(x"14", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.ftw_slope), 32)));
             axi_write(x"18", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.chirp_len), 32)));
-            axi_write(x"1C", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.triangle_en), 32)));
             axi_write(x"20", x"0000_0001"); -- commit
             -----------------------------
-            -- Enable NCO
+            -- Enable NCO and route it to the DAC (CTRL_NCO_EN | CTRL_TX_SRC),
+            -- folding in triangle_en - it's CTRL bit 3, not its own register
+            -- (guide Section 2 / fabric_regs.py CTRL_*).
             -----------------------------
-            axi_write(x"04", x"0000_0001");
-            wait for 10 us;
+            v_ctrl := 2 + 4; -- CTRL_NCO_EN | CTRL_TX_SRC
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := v_ctrl + 8; -- CTRL_TRIANGLE_EN
+            end if;
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
+            -- Let nco_en/tx_src cross into l_clk (p_cdc_a, 2 cycles) before
+            -- the capture loop starts waiting on i_dac_valid_0 - otherwise
+            -- an early strobe can land before the mux/enable are live and
+            -- capture stale pass-through data instead of the chirp.
+            wait_clock(l_clk, 5);
+            -----------------------------
+            -- Capture I/Q as the DDS pipeline emits it: one "<I bits> <Q
+            -- bits>" line per sample, for post_check to compare bit-exact
+            -- against nco_reference._accumulate_samples
+            -- (../../scripts/nco_reference.py).
+            -----------------------------
+            for i in 0 to integer'value(C_TB_CONFIG.capture_samples) - 1 loop
+                wait until rising_edge(i_dac_valid_0);
+                -- Let the chirp_dds pipeline (5 stages) settle before
+                -- sampling o_dac_data - well inside the ~16-cycle spacing
+                -- between i_dac_valid_0 strobes.
+                wait_clock(l_clk, 10);
+                write(v_line, o_dac_data_0);
+                write(v_line, string'(" "));
+                write(v_line, o_dac_data_1);
+                writeline(v_output_file, v_line);
+            end loop;
         elsif run("commit-atomicity") then
             null;
         elsif run("strobe-drop") then
