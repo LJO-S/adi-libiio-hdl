@@ -247,7 +247,7 @@ begin
 
         end if;
     end process p_axi_read;
-
+    -- ==========================================================================
     p_axi_write : process (s_axi_aclk, s_axi_aresetn)
     begin
         if (s_axi_aresetn = '0') then
@@ -300,6 +300,7 @@ begin
 
         end if;
     end process p_axi_write;
+
     -- ==========================================================================
     -- s_axi_aclk -> l_clk
     p_cdc_a : process (l_clk)

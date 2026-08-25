@@ -13,6 +13,24 @@ random.seed(42)
 import sys
 
 sys.path.append("../")
+# antsdr-fmcw-radar/src/python - fabric_regs.py is the FTW conversion (guide Section 4.2)
+sys.path.append(
+    str(
+        (
+            Path(__file__).parent
+            / ".."
+            / ".."
+            / ".."
+            / ".."
+            / ".."
+            / ".."
+            / "src"
+            / "python"
+        ).resolve()
+    )
+)
+
+from common.fabric_regs import chirp_ftw
 
 
 # ============================================================
@@ -123,7 +141,30 @@ for tb in lib.get_test_benches():
         )
 # ============================================================
 # Add test configs
-# ...
+testbench = lib.entity("fmcw_core_tb")
+test = testbench.test("auto")
+
+# Small synthetic sweep for a fast sim - not the radar's real B/T/FS (100 us
+# at 56.6 MSPS would be 5660 samples/leg). FS/BW kept at realistic values so
+# the FTW math below is exercised the same way it will be in the field;
+# duration is picked backwards from the desired sweep length instead.
+TB_FS_HZ = 56.6e6
+TB_BW_HZ = 50e6
+TB_SWEEP_LEN = 1024
+ftw_start, ftw_slope, sweep_len = chirp_ftw(TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ)
+assert sweep_len == TB_SWEEP_LEN
+
+config = dict(
+    ftw_start=ftw_start,
+    ftw_slope=ftw_slope,
+    chirp_len=sweep_len,
+    triangle_en=0,
+)
+
+test.add_config(
+    name="basic",
+    generics=dict(G_TB_CONFIG=encode(config)),
+)
 # ============================================================
 VU.add_compile_option("modelsim.vcom_flags", ["+acc=npr", '+cover="sbcef'])
 # ============================================================

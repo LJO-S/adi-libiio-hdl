@@ -10,7 +10,7 @@ context vunit_lib.vunit_context;
 entity fmcw_core_tb is
     generic (
         runner_cfg  : string;
-        G_TB_CONFIG : string -- TODO TODO TODO this mf will select the slope, start FTW etc
+        G_TB_CONFIG : string
     );
 end;
 
@@ -18,25 +18,20 @@ architecture bench of fmcw_core_tb is
     -- --------------------
     -- Vunit config 
     -- --------------------
-    -- TODO TODO TODO
     type t_tb_cfg is record
-        nfft    : string;
-        stype   : string;
-        freq    : string;
-        fs      : string;
-        numbits : string;
-        real    : string;
+        ftw_start   : string;
+        ftw_slope   : string;
+        chirp_len   : string;
+        triangle_en : string;
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
     begin
         return(
-        nfft    => string(get(encoded_tb_config, "nfft")),
-        stype   => string(get(encoded_tb_config, "type")),
-        freq    => string(get(encoded_tb_config, "freq")),
-        fs      => string(get(encoded_tb_config, "fs")),
-        numbits => string(get(encoded_tb_config, "numbits")),
-        real    => string(get(encoded_tb_config, "real"))
+        ftw_start   => string(get(encoded_tb_config, "ftw_start")),
+        ftw_slope   => string(get(encoded_tb_config, "ftw_slope")),
+        chirp_len   => string(get(encoded_tb_config, "chirp_len")),
+        triangle_en => string(get(encoded_tb_config, "triangle_en"))
         );
     end function decode;
 
@@ -97,6 +92,9 @@ architecture bench of fmcw_core_tb is
     signal i_tdd_sync     : std_logic;
     signal o_dma_sync     : std_logic;
 
+    -- Tb
+    signal tb_lclk_divider : unsigned(31 downto 0) := (others => '0');
+    signal tb_dac_valid    : std_logic             := '0';
     -- Functions
     -------------------------
     -- Procedures
@@ -113,28 +111,30 @@ begin
         )
         port map
         (
-            l_clk          => l_clk,
-            s_axi_aclk     => s_axi_aclk,
-            s_axi_aresetn  => s_axi_aresetn,
-            s_axi_araddr   => s_axi_araddr,
-            s_axi_arprot   => s_axi_arprot,
-            s_axi_arvalid  => s_axi_arvalid,
-            s_axi_arready  => s_axi_arready,
-            s_axi_rdata    => s_axi_rdata,
-            s_axi_rvalid   => s_axi_rvalid,
-            s_axi_rresp    => s_axi_rresp,
-            s_axi_rready   => s_axi_rready,
-            s_axi_awaddr   => s_axi_awaddr,
-            s_axi_awprot   => s_axi_awprot,
-            s_axi_awvalid  => s_axi_awvalid,
-            s_axi_awready  => s_axi_awready,
-            s_axi_wdata    => s_axi_wdata,
-            s_axi_wstrb    => s_axi_wstrb,
-            s_axi_wvalid   => s_axi_wvalid,
-            s_axi_wready   => s_axi_wready,
-            s_axi_bresp    => s_axi_bresp,
-            s_axi_bvalid   => s_axi_bvalid,
-            s_axi_bready   => s_axi_bready,
+            l_clk => l_clk,
+            -- AXI4-LITE
+            s_axi_aclk    => s_axi_aclk,
+            s_axi_aresetn => s_axi_aresetn,
+            s_axi_araddr  => s_axi_araddr,
+            s_axi_arprot  => s_axi_arprot,
+            s_axi_arvalid => s_axi_arvalid,
+            s_axi_arready => s_axi_arready,
+            s_axi_rdata   => s_axi_rdata,
+            s_axi_rvalid  => s_axi_rvalid,
+            s_axi_rresp   => s_axi_rresp,
+            s_axi_rready  => s_axi_rready,
+            s_axi_awaddr  => s_axi_awaddr,
+            s_axi_awprot  => s_axi_awprot,
+            s_axi_awvalid => s_axi_awvalid,
+            s_axi_awready => s_axi_awready,
+            s_axi_wdata   => s_axi_wdata,
+            s_axi_wstrb   => s_axi_wstrb,
+            s_axi_wvalid  => s_axi_wvalid,
+            s_axi_wready  => s_axi_wready,
+            s_axi_bresp   => s_axi_bresp,
+            s_axi_bvalid  => s_axi_bvalid,
+            s_axi_bready  => s_axi_bready,
+            -- ADC
             i_adc_valid    => i_adc_valid,
             i_adc_data_0   => i_adc_data_0,
             i_adc_data_1   => i_adc_data_1,
@@ -153,13 +153,15 @@ begin
             o_adc_enable_1 => o_adc_enable_1,
             o_adc_enable_2 => o_adc_enable_2,
             o_adc_enable_3 => o_adc_enable_3,
-            i_dac_valid_0  => i_dac_valid_0,
-            i_dac_data_0   => i_dac_data_0,
-            i_dac_data_1   => i_dac_data_1,
-            o_dac_data_0   => o_dac_data_0,
-            o_dac_data_1   => o_dac_data_1,
-            i_tdd_sync     => i_tdd_sync,
-            o_dma_sync     => o_dma_sync
+            -- DAC
+            i_dac_valid_0 => i_dac_valid_0,
+            i_dac_data_0  => i_dac_data_0,
+            i_dac_data_1  => i_dac_data_1,
+            o_dac_data_0  => o_dac_data_0,
+            o_dac_data_1  => o_dac_data_1,
+            -- TDD/DMA
+            i_tdd_sync => i_tdd_sync,
+            o_dma_sync => o_dma_sync
         );
 
     -- ==========================================================================
@@ -175,7 +177,15 @@ begin
     p_dac_data : process (l_clk)
     begin
         if rising_edge(l_clk) then
-            null;
+            -------------------
+            -- Dac valid clk div
+            -------------------
+            tb_lclk_divider <= tb_lclk_divider + 1;
+            i_dac_valid_0   <= tb_lclk_divider(3) and not(tb_dac_valid);
+            tb_dac_valid    <= i_dac_valid_0;
+            -- Input dac data is a sine/cosine wave (I/Q pair)
+            i_dac_data_0 <= std_logic_vector(to_signed(integer(real(2 ** (G_DATA_WIDTH - 1) - 1) * sin(2.0 * math_pi * real(to_integer(tb_lclk_divider(31 downto 4))) / (2.0 ** 28.0))), G_DATA_WIDTH));
+            i_dac_data_1 <= std_logic_vector(to_signed(integer(real(2 ** (G_DATA_WIDTH - 1) - 1) * sin(2.0 * math_pi * real(to_integer(tb_lclk_divider(31 downto 4))) / (2.0 ** 28.0) + math_pi / 2.0)), G_DATA_WIDTH));
         end if;
     end process;
     -- ==========================================================================
@@ -469,7 +479,7 @@ begin
             check(
             unsigned(o_adc_data_0) = v_integer,
             "Mismatch! Actual=" &
-            integer.image(to_integer(unsigned(o_adc_data_0))) &
+            integer'image(to_integer(unsigned(o_adc_data_0))) &
             " vs Expected=" &
             integer'image(v_integer)
             );
@@ -485,10 +495,20 @@ begin
             axi_write(x"04", x"0000_0000");
             axi_write(x"08", x"0000_0000");
             axi_write(x"0C", x"0000_0000");
-        elsif run("nco-tx-sawtooth") then
-            null;
-        elsif run("nco-tx-triangle") then
-            null;
+        elsif run("auto") then
+            -----------------------------
+            -- Write setup
+            -----------------------------
+            axi_write(x"10", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.ftw_start), 32)));
+            axi_write(x"14", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.ftw_slope), 32)));
+            axi_write(x"18", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.chirp_len), 32)));
+            axi_write(x"1C", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.triangle_en), 32)));
+            axi_write(x"20", x"0000_0001"); -- commit
+            -----------------------------
+            -- Enable NCO
+            -----------------------------
+            axi_write(x"04", x"0000_0001");
+            wait for 10 us;
         elsif run("commit-atomicity") then
             null;
         elsif run("strobe-drop") then
