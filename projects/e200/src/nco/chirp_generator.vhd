@@ -56,7 +56,7 @@ begin
 
             -- Ready backpressure
             r_cfg_ready <= '0';
-            if (i_cfg_valid = '1') and ((r_chirp_sample_cnt >= unsigned(r_cfg_chirp_len) - 2) or (enable = '0')) then
+            if (i_cfg_valid = '1') and (r_cfg_ready = '0') and ((r_chirp_sample_cnt >= unsigned(r_cfg_chirp_len) - 2) or (enable = '0')) then
                 r_cfg_ready <= '1';
             end if;
 

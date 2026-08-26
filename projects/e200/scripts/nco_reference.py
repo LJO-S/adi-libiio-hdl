@@ -55,14 +55,6 @@ def dds_lut_table(
     N = 2**a_addr_bits entries covering the first quadrant, sin(i * (pi/2) / N)
     for i in [0, N).
 
-    TODO:
-      - floor(), not round(): entry i = floor(sin(i*pi/2/N) * (2**(a_out_bits-1) - 1)).
-        The guide notes the peak entries saturate at 2**(a_out_bits-1) - 2
-        (32766 at 16 bits) rather than reaching full scale - that's floor()
-        never hitting 1.0 until several entries in a row round down to the
-        same ceiling. Reproduce that saturation, don't round past it.
-      - Return an integer dtype (e.g. np.int32) sized for a_out_bits.
-
     This is also the function guide Section 8 wants generating
     src/nco/dds/dds_lut.txt / dds_init.txt (see tb_fmcw_core's
     G_DDS_INIT_FILE) - once this works, add a __main__ entry point here that
@@ -79,18 +71,6 @@ def _lut_lookup(a_phase: np.ndarray, a_lut: np.ndarray, a_addr_bits: int) -> np.
     """sin(phase) via the quadrant-folded quarter-wave LUT (guide 4.4/4.6).
 
     `a_phase` is an array of uint32 phase words (2**32 = one full turn).
-
-    TODO, all bit-true, none of it "close enough":
-      - top 2 bits of `a_phase` select the quadrant (0..3).
-      - the next `a_addr_bits` bits (i.e. bits below the quadrant, truncated -
-        no rounding) are the raw index `idx` into the quarter-wave table.
-      - ODD quadrants (1, 3) mirror the index:
-            addr = (2**a_addr_bits) - 1 - idx
-        NOT `2**a_addr_bits - idx`. That specific off-by-one is in the real
-        RTL (guide 4.6) and is worth ~-74 dBc - a "corrected" fold will
-        never bit-match the fabric.
-      - quadrants 2 and 3 (top bit of `a_phase` set) negate the looked-up
-        value.
     """
     quadrant = (a_phase >> 30) & 0x3
     idx = (a_phase >> (30 - a_addr_bits)) & ((1 << a_addr_bits) - 1)
@@ -138,46 +118,6 @@ def nco_reference(a_cfg: RadarConfig, a_n: int) -> np.ndarray:
     accumulator is fixed-point and the amplitude is full-scale 16-bit (NOT
     normalized to +-1) - see guide 4.4 on matching sdr.py's `2**15-1` DMA
     scaling.
-
-    TODO - sample-by-sample integer accumulator, mirroring
-    chirp_generator.vhd + chirp_dds.vhd's actual register timing (not just
-    their end state - a period/leg boundary event must land on the same
-    sample here as in the RTL):
-
-        ftw_start, ftw_slope, sweep_len = chirp_ftw(a_cfg.CHIRP_BW_HZ,
-                                                      a_cfg.CHIRP_DUR_S, a_cfg.FS)
-        lut = dds_lut_table()
-
-        r_phase = 0
-        r_ftw = ftw_start
-        r_slope = ftw_slope
-        in_2nd_leg = False       # chirp_generator.vhd's r_triangle_2nd_half
-        ftw_hold = False         # one-update apex hold, guide 4.1
-        leg_sample = 0
-
-        for k in range(a_n):
-            # emit I, Q from r_phase (via _lut_lookup, phase and phase+2**30)
-            # BEFORE advancing - phase[k] is the value AT sample k (guide's
-            # "two grids" point in 4.1).
-
-            r_phase = (r_phase + r_ftw) & U32_MASK
-            if ftw_hold:
-                ftw_hold = False               # apex used twice, don't advance ftw
-            else:
-                r_ftw = (r_ftw + r_slope) & U32_MASK
-
-            leg_sample += 1
-            if leg_sample >= sweep_len:
-                leg_sample = 0
-                if a_cfg.TRIANGLE_EN and not in_2nd_leg:
-                    in_2nd_leg = True
-                    r_slope = (-r_slope) & U32_MASK
-                    ftw_hold = True             # hold on the NEXT update
-                else:
-                    in_2nd_leg = False
-                    r_phase = 0                 # period boundary: phase resets
-                    r_ftw = ftw_start            # (guide 4.1)
-                    r_slope = ftw_slope
 
     Cross-check the boundary timing against chirp_generator.vhd's
     p_main process (../src/nco/chirp_generator.vhd) - in particular whether
@@ -228,12 +168,13 @@ def _accumulate_samples(
             r_ftw = (r_ftw + r_slope) & U32_MASK
 
         leg_sample += 1
+        if leg_sample == a_sweep_len - 1 and a_triangle_en and not in_2nd_leg:
+            ftw_hold = True
         if leg_sample >= a_sweep_len:
             leg_sample = 0
             if a_triangle_en and not in_2nd_leg:
                 in_2nd_leg = True
                 r_slope = (-r_slope) & U32_MASK
-                ftw_hold = True
             else:
                 in_2nd_leg = False
                 r_phase = 0
@@ -272,7 +213,60 @@ class nco_checker:
 
         return pre_config
 
-    def post_check_wrapper(self, a_cfg: dict):
+    @staticmethod
+    def _inst_freq_hz(a_iq: np.ndarray, a_fs_hz: float) -> np.ndarray:
+        """Instantaneous frequency (Hz) via unwrapped-phase difference.
+
+        One shorter than a_iq (np.diff) - same convention as
+        common/dsp.py's inst_freq, kept independent here since this is
+        bit-true fixed-point NCO output, not the float golden model.
+        """
+        phase = np.unwrap(np.angle(a_iq))
+        return np.diff(phase) / (2 * np.pi) * a_fs_hz
+
+    def _plot_freq_vs_time(
+        self,
+        a_actual: np.ndarray,
+        a_ref: np.ndarray,
+        a_fs_hz: float,
+        a_triangle_en: bool,
+        output_path: str,
+    ) -> None:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        n = min(len(a_actual), len(a_ref))
+        t_us = np.arange(n - 1) / a_fs_hz * 1e6
+
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax.plot(
+            t_us,
+            self._inst_freq_hz(a_ref[:n], a_fs_hz) / 1e6,
+            label="reference (bit-true model)",
+            lw=2,
+            alpha=0.5,
+        )
+        ax.plot(
+            t_us,
+            self._inst_freq_hz(a_actual[:n], a_fs_hz) / 1e6,
+            label="actual (captured)",
+            lw=1,
+            ls="--",
+        )
+        ax.set_xlabel("time (us)")
+        ax.set_ylabel("instantaneous frequency (MHz)")
+        ax.set_title(
+            f"NCO instantaneous frequency vs time (triangle_en={a_triangle_en})"
+        )
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        fig.savefig(Path(output_path) / "freq_vs_time.png", dpi=150)
+        plt.close(fig)
+
+    def post_check_wrapper(self, a_cfg: dict, a_fs_hz: float = None):
         def post_check(output_path: str) -> bool:
             ref = _accumulate_samples(
                 a_cfg["ftw_start"],
@@ -284,11 +278,13 @@ class nco_checker:
 
             output_file = Path(output_path) / "output_data.txt"
             passed = True
+            actual_samples = []
             k = -1
             with open(output_file) as f:
                 for k, line in enumerate(f):
                     re_bits, im_bits = line.split()
                     actual = complex(_from_bin(re_bits), _from_bin(im_bits))
+                    actual_samples.append(actual)
                     if actual != ref[k]:
                         print(f"Mismatch at sample {k}: actual={actual} ref={ref[k]}")
                         passed = False
@@ -299,6 +295,16 @@ class nco_checker:
                     f"expected {a_cfg['capture_samples']}"
                 )
                 passed = False
+
+            if a_fs_hz is not None and len(actual_samples) > 1:
+                self._plot_freq_vs_time(
+                    np.array(actual_samples),
+                    ref,
+                    a_fs_hz,
+                    bool(a_cfg["triangle_en"]),
+                    output_path,
+                )
+
             return passed
 
         return post_check

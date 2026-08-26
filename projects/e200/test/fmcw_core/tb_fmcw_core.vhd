@@ -38,11 +38,28 @@ architecture bench of fmcw_core_tb is
         );
     end function decode;
 
+    -- integer'value overflows VHDL's 32-bit SIGNED integer range for FTW/
+    -- chirp_len values >= 2**31 (e.g. Python-side to_unsigned(x, 32) encodings
+    -- up to 2**32-1). Accumulate the decimal digits in UNSIGNED arithmetic
+    -- instead, truncating to 32 bits every step (equivalent to mod 2**32,
+    -- matching the eventual to_unsigned(..., 32) target width).
+    function f_dec_str_to_slv32 (s : string) return std_logic_vector is
+        variable v_acc                 : unsigned(31 downto 0) := (others => '0');
+        variable v_prod                : unsigned(63 downto 0);
+    begin
+        for i in s'range loop
+            v_prod := resize(v_acc * to_unsigned(10, 32), 64) + to_unsigned(character'pos(s(i)) - character'pos('0'), 64);
+            v_acc  := v_prod(31 downto 0);
+        end loop;
+        return std_logic_vector(v_acc);
+    end function f_dec_str_to_slv32;
+
     constant C_TB_CONFIG : t_tb_cfg := decode(G_TB_CONFIG);
     -- Clock period
     constant CLK_PERIOD_ADI9361 : time := 16.28 ns;
     constant CLK_PERIOD_SYS     : time := 10 ns;
     constant C_TIMEOUT          : time := 1 us;
+    constant C_DAC_VALID_PERIOD : natural := 16;
     -- Generics
     constant G_DATA_WIDTH    : natural := 16;
     constant G_DDS_INIT_FILE : string  := output_path(runner_cfg) & "/dds_init.txt"; -- TODO this must be implemented in a script
@@ -97,7 +114,7 @@ architecture bench of fmcw_core_tb is
 
     -- Tb
     signal tb_lclk_divider : unsigned(31 downto 0) := (others => '0');
-    signal tb_dac_valid    : std_logic             := '0';
+    signal tb_dac_cnt      : natural range 0 to C_DAC_VALID_PERIOD - 1 := 0;
     -- Functions
     -------------------------
     -- Procedures
@@ -180,17 +197,17 @@ begin
     p_dac_data : process (l_clk)
     begin
         if rising_edge(l_clk) then
-            -------------------
-            -- Dac valid clk div
-            -------------------
             tb_lclk_divider <= tb_lclk_divider + 1;
-            i_dac_valid_0   <= tb_lclk_divider(3) and not(tb_dac_valid);
-            tb_dac_valid    <= i_dac_valid_0;
-            -- Input dac data is a sine/cosine wave (I/Q pair)
+            if tb_dac_cnt = C_DAC_VALID_PERIOD - 1 then
+                tb_dac_cnt <= 0;
+            else
+                tb_dac_cnt <= tb_dac_cnt + 1;
+            end if;
             i_dac_data_0 <= std_logic_vector(to_signed(integer(real(2 ** (G_DATA_WIDTH - 1) - 1) * sin(2.0 * math_pi * real(to_integer(tb_lclk_divider(31 downto 4))) / (2.0 ** 28.0))), G_DATA_WIDTH));
             i_dac_data_1 <= std_logic_vector(to_signed(integer(real(2 ** (G_DATA_WIDTH - 1) - 1) * sin(2.0 * math_pi * real(to_integer(tb_lclk_divider(31 downto 4))) / (2.0 ** 28.0) + math_pi / 2.0)), G_DATA_WIDTH));
         end if;
     end process;
+    i_dac_valid_0 <= '1' when tb_dac_cnt = 0 else '0';
     -- ==========================================================================
     main : process
         variable v_seed1, v_seed2 : positive := 999;
@@ -505,37 +522,33 @@ begin
             -----------------------------
             -- Write setup
             -----------------------------
-            axi_write(x"10", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.ftw_start), 32)));
-            axi_write(x"14", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.ftw_slope), 32)));
-            axi_write(x"18", std_logic_vector(to_unsigned(integer'value(C_TB_CONFIG.chirp_len), 32)));
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            v_ctrl := 0;
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := 8; -- CTRL_TRIANGLE_EN
+            end if;
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
             axi_write(x"20", x"0000_0001"); -- commit
             -----------------------------
-            -- Enable NCO and route it to the DAC (CTRL_NCO_EN | CTRL_TX_SRC),
-            -- folding in triangle_en - it's CTRL bit 3, not its own register
-            -- (guide Section 2 / fabric_regs.py CTRL_*).
+            -- Enable NCO and route it to the DAC, keeping triangle_en.
             -----------------------------
             v_ctrl := 2 + 4; -- CTRL_NCO_EN | CTRL_TX_SRC
             if C_TB_CONFIG.triangle_en = "1" then
-                v_ctrl := v_ctrl + 8; -- CTRL_TRIANGLE_EN
+                v_ctrl := v_ctrl + 8;
             end if;
             axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
-            -- Let nco_en/tx_src cross into l_clk (p_cdc_a, 2 cycles) before
-            -- the capture loop starts waiting on i_dac_valid_0 - otherwise
-            -- an early strobe can land before the mux/enable are live and
-            -- capture stale pass-through data instead of the chirp.
-            wait_clock(l_clk, 5);
             -----------------------------
-            -- Capture I/Q as the DDS pipeline emits it: one "<I bits> <Q
-            -- bits>" line per sample, for post_check to compare bit-exact
-            -- against nco_reference._accumulate_samples
-            -- (../../scripts/nco_reference.py).
+            -- Mimic AD9361 DAC interface: latch o_dac_data on each
+            -- i_dac_valid_0 strobe (period = C_DAC_VALID_PERIOD l_clk).
+            -- The first strobe after nco_en triggers sample 0; by the
+            -- next strobe the 7-stage pipeline has settled and sample 0
+            -- sits on o_dac_data_0/1.
             -----------------------------
+            wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
             for i in 0 to integer'value(C_TB_CONFIG.capture_samples) - 1 loop
-                wait until rising_edge(i_dac_valid_0);
-                -- Let the chirp_dds pipeline (5 stages) settle before
-                -- sampling o_dac_data - well inside the ~16-cycle spacing
-                -- between i_dac_valid_0 strobes.
-                wait_clock(l_clk, 10);
+                wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
                 write(v_line, o_dac_data_0);
                 write(v_line, string'(" "));
                 write(v_line, o_dac_data_1);

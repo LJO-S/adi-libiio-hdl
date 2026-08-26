@@ -147,7 +147,7 @@ for tb in lib.get_test_benches():
 testbench = lib.entity("fmcw_core_tb")
 test = testbench.test("auto")
 
-# Small synthetic sweep for a fast sim - not the radar's real B/T/FS (100 us
+# Small synthetic sweep for a fast sim and not the radar's real B/T/FS (100 us
 # at 56.6 MSPS would be 5660 samples/leg). FS/BW kept at realistic values so
 # the FTW math below is exercised the same way it will be in the field;
 # duration is picked backwards from the desired sweep length instead.
@@ -158,7 +158,9 @@ TB_SWEEP_LEN = 64
 nco_checker_obj = nco_checker()
 
 for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
-    ftw_start, ftw_slope, sweep_len = chirp_ftw(TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ)
+    ftw_start, ftw_slope, sweep_len = chirp_ftw(
+        TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
+    )
     assert sweep_len == TB_SWEEP_LEN
 
     config = dict(
@@ -169,14 +171,14 @@ for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
         # More than one period, so the wraparound (and for triangle, the
         # leg turnaround too) is actually exercised, not just the first
         # sweep from a clean reset.
-        capture_samples=2 * sweep_len + 4,
+        capture_samples=8 * sweep_len + 4,
     )
 
     test.add_config(
         name=name,
         generics=dict(G_TB_CONFIG=encode(config)),
         pre_config=nco_checker_obj.pre_config_wrapper(),
-        post_check=nco_checker_obj.post_check_wrapper(a_cfg=config),
+        post_check=nco_checker_obj.post_check_wrapper(a_cfg=config, a_fs_hz=TB_FS_HZ),
     )
 # ============================================================
 VU.add_compile_option("modelsim.vcom_flags", ["+acc=npr", '+cover="sbcef'])
