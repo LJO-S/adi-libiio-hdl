@@ -9,7 +9,7 @@ entity dds_lut is
     generic (
         G_DATA_WIDTH : natural := 16;
         G_DATA_DEPTH : natural := 1024;
-        G_INIT_FILE  : string  := "dds_lut_init.txt"
+        G_INIT_FILE  : string  := "dds_init.txt"
     );
     port (
         clk : in std_logic;

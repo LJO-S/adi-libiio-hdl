@@ -266,6 +266,51 @@ class nco_checker:
         fig.savefig(Path(output_path) / "freq_vs_time.png", dpi=150)
         plt.close(fig)
 
+    def _check_against_ref(
+        self,
+        ref: np.ndarray,
+        output_path: str,
+        expected_count: int,
+        a_fs_hz: float,
+        triangle_en: bool,
+    ) -> bool:
+        """Compare output_data.txt bit-for-bit against `ref`, check the sample
+        count, and (when a_fs_hz is given) drop the freq-vs-time plot.
+        """
+        output_file = Path(output_path) / "output_data.txt"
+        passed = True
+        actual_samples = []
+        k = -1
+        with open(output_file) as f:
+            for k, line in enumerate(f):
+                # "<I bits> <Q bits>" with an optional 3rd o_dma_sync column
+                # (period-framing tests) that this comparison ignores.
+                parts = line.split()
+                re_bits, im_bits = parts[0], parts[1]
+                actual = complex(_from_bin(re_bits), _from_bin(im_bits))
+                actual_samples.append(actual)
+                if actual != ref[k]:
+                    print(f"Mismatch at sample {k}: actual={actual} ref={ref[k]}")
+                    passed = False
+
+        if k + 1 != expected_count:
+            print(
+                f"Sample count mismatch: captured {k + 1}, "
+                f"expected {expected_count}"
+            )
+            passed = False
+
+        if a_fs_hz is not None and len(actual_samples) > 1:
+            self._plot_freq_vs_time(
+                np.array(actual_samples),
+                ref,
+                a_fs_hz,
+                triangle_en,
+                output_path,
+            )
+
+        return passed
+
     def post_check_wrapper(self, a_cfg: dict, a_fs_hz: float = None):
         def post_check(output_path: str) -> bool:
             ref = _accumulate_samples(
@@ -275,37 +320,100 @@ class nco_checker:
                 bool(a_cfg["triangle_en"]),
                 a_cfg["capture_samples"],
             )
+            return self._check_against_ref(
+                ref,
+                output_path,
+                a_cfg["capture_samples"],
+                a_fs_hz,
+                bool(a_cfg["triangle_en"]),
+            )
 
-            output_file = Path(output_path) / "output_data.txt"
-            passed = True
-            actual_samples = []
-            k = -1
-            with open(output_file) as f:
-                for k, line in enumerate(f):
-                    re_bits, im_bits = line.split()
-                    actual = complex(_from_bin(re_bits), _from_bin(im_bits))
-                    actual_samples.append(actual)
-                    if actual != ref[k]:
-                        print(f"Mismatch at sample {k}: actual={actual} ref={ref[k]}")
-                        passed = False
+        return post_check
 
-            if k + 1 != a_cfg["capture_samples"]:
-                print(
-                    f"Sample count mismatch: captured {k + 1}, "
-                    f"expected {a_cfg['capture_samples']}"
-                )
-                passed = False
+    def commit_post_check_wrapper(
+        self,
+        a_cfg_a: dict,
+        a_cfg_b: dict,
+        a_commit_k: int,
+        a_fs_hz: float = None,
+    ):
+        """post_check for tb_fmcw_core's "commit-atomicity" test (guide 3.1).
 
-            if a_fs_hz is not None and len(actual_samples) > 1:
-                self._plot_freq_vs_time(
-                    np.array(actual_samples),
-                    ref,
-                    a_fs_hz,
-                    bool(a_cfg["triangle_en"]),
-                    output_path,
-                )
+        A sawtooth reconfigure committed mid-run lands atomically at the next
+        period boundary: phase resets to 0 and r_ftw reloads FTW_START, so the
+        expected sequence is set A up to sample `a_commit_k` (a multiple of set
+        A's chirp_len) and set B from there on. Both halves are just
+        `_accumulate_samples` - no new model. Sawtooth only; triangle's leg
+        handshake makes the landing point harder to pin.
+        """
 
-            return passed
+        def post_check(output_path: str) -> bool:
+            n = a_cfg_a["capture_samples"]
+            k = a_commit_k
+            ref_a = _accumulate_samples(
+                a_cfg_a["ftw_start"], a_cfg_a["ftw_slope"], a_cfg_a["chirp_len"], False, k
+            )
+            ref_b = _accumulate_samples(
+                a_cfg_b["ftw_start"], a_cfg_b["ftw_slope"], a_cfg_b["chirp_len"], False, n - k
+            )
+            ref = np.concatenate([ref_a, ref_b])
+            return self._check_against_ref(ref, output_path, n, a_fs_hz, False)
+
+        return post_check
+
+    def framing_post_check_wrapper(
+        self,
+        a_cfg: dict,
+        a_fs_hz: float = None,
+        a_expect_offset: int = None,
+    ):
+        """post_check for tb_fmcw_core's "period-framing" test (guide check 2).
+
+        Verifies the NCO samples bit-exact (same as the auto test) AND the
+        o_dma_sync column: with CTRL_SYNC_SRC set, o_dma_sync carries
+        chirp_generator's new_period marker, so there must be exactly one
+        marker per sawtooth period, uniformly spaced by chirp_len, with the
+        first marker inside the first period. The absolute phase offset is
+        printed; if a_expect_offset is given it is also pinned.
+        """
+
+        def post_check(output_path: str) -> bool:
+            n = a_cfg["capture_samples"]
+            period = a_cfg["chirp_len"]
+            ref = _accumulate_samples(
+                a_cfg["ftw_start"], a_cfg["ftw_slope"], period, False, n
+            )
+            data_ok = self._check_against_ref(ref, output_path, n, a_fs_hz, False)
+
+            sync = []
+            with open(Path(output_path) / "output_data.txt") as f:
+                for line in f:
+                    parts = line.split()
+                    sync.append(parts[2] if len(parts) > 2 else "")
+            ones = [i for i, s in enumerate(sync) if s == "1"]
+            print(f"o_dma_sync markers ({len(ones)}): {ones}")
+
+            framing_ok = True
+            if not ones:
+                print("o_dma_sync never asserted")
+                framing_ok = False
+            else:
+                expected = list(range(ones[0], n, period))
+                print(f"  period={period} n={n} first={ones[0]} expected={expected}")
+                if ones[0] >= period:
+                    print(f"leading o_dma_sync marker missing (first at {ones[0]})")
+                    framing_ok = False
+                if ones != expected:
+                    print(f"o_dma_sync framing drift: {ones} != {expected}")
+                    framing_ok = False
+                if a_expect_offset is not None and ones[0] != a_expect_offset:
+                    print(
+                        f"o_dma_sync phase offset {ones[0]} != expected "
+                        f"{a_expect_offset}"
+                    )
+                    framing_ok = False
+
+            return data_ok and framing_ok
 
         return post_check
 

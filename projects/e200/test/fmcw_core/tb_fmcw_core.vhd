@@ -25,6 +25,14 @@ architecture bench of fmcw_core_tb is
         chirp_len       : string;
         triangle_en     : string;
         capture_samples : string;
+        -- commit-atomicity: second config set (B) written mid-run, and the
+        -- sample offset at which to write+commit it. Unused / don't-care by
+        -- every other test, but decode() reads all keys at elaboration time
+        -- so run.py must still supply them on every config.
+        ftw_start_b     : string;
+        ftw_slope_b     : string;
+        chirp_len_b     : string;
+        commit_at       : string;
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
@@ -34,7 +42,11 @@ architecture bench of fmcw_core_tb is
         ftw_slope       => string(get(encoded_tb_config, "ftw_slope")),
         chirp_len       => string(get(encoded_tb_config, "chirp_len")),
         triangle_en     => string(get(encoded_tb_config, "triangle_en")),
-        capture_samples => string(get(encoded_tb_config, "capture_samples"))
+        capture_samples => string(get(encoded_tb_config, "capture_samples")),
+        ftw_start_b     => string(get(encoded_tb_config, "ftw_start_b")),
+        ftw_slope_b     => string(get(encoded_tb_config, "ftw_slope_b")),
+        chirp_len_b     => string(get(encoded_tb_config, "chirp_len_b")),
+        commit_at       => string(get(encoded_tb_config, "commit_at"))
         );
     end function decode;
 
@@ -56,45 +68,50 @@ architecture bench of fmcw_core_tb is
 
     constant C_TB_CONFIG : t_tb_cfg := decode(G_TB_CONFIG);
     -- Clock period
-    constant CLK_PERIOD_ADI9361 : time := 16.28 ns;
-    constant CLK_PERIOD_SYS     : time := 10 ns;
-    constant C_TIMEOUT          : time := 1 us;
+    constant CLK_PERIOD_ADI9361 : time    := 16.28 ns;
+    constant CLK_PERIOD_SYS     : time    := 10 ns;
+    constant C_TIMEOUT          : time    := 1 us;
     constant C_DAC_VALID_PERIOD : natural := 16;
+    constant C_ADC_VALID_PERIOD : natural := 16;
+    -- strobe-drop: capture this many samples, then suppress i_dac_valid_0 for
+    -- this many l_clk cycles (~12 DAC-strobe periods) before resuming.
+    constant C_STROBE_DROP_K   : natural := 100;
+    constant C_STROBE_DROP_GAP : natural := 200;
     -- Generics
     constant G_DATA_WIDTH    : natural := 16;
     constant G_DDS_INIT_FILE : string  := output_path(runner_cfg) & "/dds_init.txt"; -- TODO this must be implemented in a script
     -- Ports
-    signal l_clk          : std_logic := '0';
-    signal s_axi_aclk     : std_logic := '0';
-    signal s_axi_aresetn  : std_logic := '1';
-    signal s_axi_araddr   : std_logic_vector(7 downto 0);
-    signal s_axi_arprot   : std_logic_vector(2 downto 0);
-    signal s_axi_arvalid  : std_logic;
-    signal s_axi_arready  : std_logic;
-    signal s_axi_rdata    : std_logic_vector(31 downto 0);
-    signal s_axi_rvalid   : std_logic;
-    signal s_axi_rresp    : std_logic_vector(1 downto 0);
-    signal s_axi_rready   : std_logic;
-    signal s_axi_awaddr   : std_logic_vector(7 downto 0);
-    signal s_axi_awprot   : std_logic_vector(2 downto 0);
-    signal s_axi_awvalid  : std_logic;
-    signal s_axi_awready  : std_logic;
-    signal s_axi_wdata    : std_logic_vector(31 downto 0);
-    signal s_axi_wstrb    : std_logic_vector(3 downto 0);
-    signal s_axi_wvalid   : std_logic;
-    signal s_axi_wready   : std_logic;
-    signal s_axi_bresp    : std_logic_vector(1 downto 0);
-    signal s_axi_bvalid   : std_logic;
-    signal s_axi_bready   : std_logic;
-    signal i_adc_valid    : std_logic;
-    signal i_adc_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal i_adc_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal i_adc_enable_0 : std_logic;
-    signal i_adc_enable_1 : std_logic;
-    signal i_adc_data_2   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal i_adc_data_3   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal i_adc_enable_2 : std_logic;
-    signal i_adc_enable_3 : std_logic;
+    signal l_clk          : std_logic                                   := '0';
+    signal s_axi_aclk     : std_logic                                   := '0';
+    signal s_axi_aresetn  : std_logic                                   := '1';
+    signal s_axi_araddr   : std_logic_vector(7 downto 0)                := (others => '0');
+    signal s_axi_arprot   : std_logic_vector(2 downto 0)                := (others => '0');
+    signal s_axi_arvalid  : std_logic                                   := '0';
+    signal s_axi_arready  : std_logic                                   := '0';
+    signal s_axi_rdata    : std_logic_vector(31 downto 0)               := (others => '0');
+    signal s_axi_rvalid   : std_logic                                   := '0';
+    signal s_axi_rresp    : std_logic_vector(1 downto 0)                := (others => '0');
+    signal s_axi_rready   : std_logic                                   := '0';
+    signal s_axi_awaddr   : std_logic_vector(7 downto 0)                := (others => '0');
+    signal s_axi_awprot   : std_logic_vector(2 downto 0)                := (others => '0');
+    signal s_axi_awvalid  : std_logic                                   := '0';
+    signal s_axi_awready  : std_logic                                   := '0';
+    signal s_axi_wdata    : std_logic_vector(31 downto 0)               := (others => '0');
+    signal s_axi_wstrb    : std_logic_vector(3 downto 0)                := (others => '0');
+    signal s_axi_wvalid   : std_logic                                   := '0';
+    signal s_axi_wready   : std_logic                                   := '0';
+    signal s_axi_bresp    : std_logic_vector(1 downto 0)                := (others => '0');
+    signal s_axi_bvalid   : std_logic                                   := '0';
+    signal s_axi_bready   : std_logic                                   := '0';
+    signal i_adc_valid    : std_logic                                   := '0';
+    signal i_adc_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal i_adc_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal i_adc_enable_0 : std_logic                                   := '0';
+    signal i_adc_enable_1 : std_logic                                   := '0';
+    signal i_adc_data_2   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal i_adc_data_3   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal i_adc_enable_2 : std_logic                                   := '0';
+    signal i_adc_enable_3 : std_logic                                   := '0';
     signal o_adc_valid    : std_logic;
     signal o_adc_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal o_adc_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
@@ -109,16 +126,21 @@ architecture bench of fmcw_core_tb is
     signal i_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal o_dac_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal o_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal i_tdd_sync     : std_logic;
+    signal i_tdd_sync     : std_logic := '0';
     signal o_dma_sync     : std_logic;
+    signal i_dac_enable_0 : std_logic := '0'; -- mimics axi_ad9361 dac_enable_i0
 
     -- Tb
-    signal tb_lclk_divider : unsigned(31 downto 0) := (others => '0');
+    signal tb_lclk_divider : unsigned(31 downto 0)                     := (others => '0');
     signal tb_dac_cnt      : natural range 0 to C_DAC_VALID_PERIOD - 1 := 0;
-    signal tb_dac_ramp     : signed(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal tb_adc_cnt      : natural range 0 to C_ADC_VALID_PERIOD - 1 := 0;
+    signal tb_dac_ramp     : signed(G_DATA_WIDTH - 1 downto 0)         := (others => '0');
     -- Sample-capture handshake (p_capture <-> main)
-    signal tb_capture_en   : std_logic := '0'; -- main arms, p_capture obeys
-    signal tb_capture_cnt  : natural   := 0;   -- samples written so far (p_capture drives)
+    signal tb_capture_en  : std_logic := '0'; -- main arms, p_capture obeys
+    signal tb_capture_cnt : natural   := 0;   -- samples written so far (p_capture drives)
+    -- strobe-drop: when '0', i_dac_valid_0 strobes are suppressed (the counter
+    -- keeps running, so strobes resume in phase). Idle '1'.
+    signal tb_strobe_en   : std_logic := '1';
     -- Functions
     -------------------------
     -- Procedures
@@ -185,17 +207,39 @@ begin
             o_dac_data_1  => o_dac_data_1,
             -- TDD/DMA
             i_tdd_sync => i_tdd_sync,
-            o_dma_sync => o_dma_sync
+            o_dma_sync => o_dma_sync,
+            -- Debug
+            i_dac_enable_0 => i_dac_enable_0
         );
 
     -- ==========================================================================
-    -- ADC data
+    -- ADC / TDD stimulus
+    -- i_adc_valid is a 1-in-C_ADC_VALID_PERIOD strobe (mirrors the tb_dac_cnt
+    -- pattern) so the DUT's sample counter advances once per strobe, not once
+    -- per l_clk. i_adc_data_* hold a static recognisable pattern so the
+    -- passthrough can be asserted by value; enables and i_tdd_sync idle HIGH
+    -- (i_tdd_sync HIGH matches TDD_DEFAULT_POL = 0b010).
     p_adc_data : process (l_clk)
     begin
         if rising_edge(l_clk) then
-            null;
+            if tb_adc_cnt = C_ADC_VALID_PERIOD - 1 then
+                tb_adc_cnt <= 0;
+            else
+                tb_adc_cnt <= tb_adc_cnt + 1;
+            end if;
         end if;
     end process;
+    i_adc_valid <= '1' when tb_adc_cnt = 0 else
+        '0';
+    i_adc_data_0   <= x"1234";
+    i_adc_data_1   <= x"5678";
+    i_adc_data_2   <= (others => '0');
+    i_adc_data_3   <= (others => '0');
+    i_adc_enable_0 <= '1';
+    i_adc_enable_1 <= '1';
+    i_adc_enable_2 <= '1';
+    i_adc_enable_3 <= '1';
+    i_tdd_sync     <= '1';
     -- ==========================================================================
     -- DAC data
     p_dac_data : process (l_clk)
@@ -215,23 +259,28 @@ begin
             i_dac_data_1 <= std_logic_vector(-tb_dac_ramp);
         end if;
     end process;
-    i_dac_valid_0 <= '1' when tb_dac_cnt = 0 else '0';
+    i_dac_valid_0 <= '1' when tb_dac_cnt = 0 and tb_strobe_en = '1' else
+        '0';
     -- ==========================================================================
     -- Sample capture
     -- Runs independently of main so AXI transactions can proceed while the
     -- NCO/dechirp output is streaming. While tb_capture_en is high, every
-    -- i_dac_valid_0 strobe appends "o_dac_data_0 o_dac_data_1" to
+    -- i_dac_valid_0 strobe appends "o_dac_data_0 o_dac_data_1 o_dma_sync" to
     -- output_data.txt and bumps tb_capture_cnt. main arms it, polls
-    -- tb_capture_cnt, and disarms.
+    -- tb_capture_cnt, and disarms. The o_dma_sync column is the period-framing
+    -- marker (meaningful only when sync_src routes new_period to it); the
+    -- Python parser ignores it unless the test opts in.
     p_capture : process (l_clk)
-        file v_output_file  : text open write_mode is output_path(runner_cfg) & "/output_data.txt";
-        variable v_line     : line;
+        file v_output_file : text open write_mode is output_path(runner_cfg) & "/output_data.txt";
+        variable v_line    : line;
     begin
         if rising_edge(l_clk) then
             if tb_capture_en = '1' and i_dac_valid_0 = '1' then
                 write(v_line, o_dac_data_0);
                 write(v_line, string'(" "));
                 write(v_line, o_dac_data_1);
+                write(v_line, string'(" "));
+                write(v_line, o_dma_sync);
                 writeline(v_output_file, v_line);
                 tb_capture_cnt <= tb_capture_cnt + 1;
             end if;
@@ -424,22 +473,31 @@ begin
 
         variable v_integer : integer;
         variable v_ctrl    : integer;
+        -- mux-sanity: one-l_clk-delayed snapshots of the passthrough inputs
+        variable v_dac0, v_dac1                 : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        variable v_adc0, v_adc1, v_adc2, v_adc3 : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        variable v_tdd, v_aval                  : std_logic;
+        variable v_aen0, v_aen1, v_aen2, v_aen3 : std_logic;
+        variable v_a, v_b                       : unsigned(G_DATA_WIDTH - 1 downto 0);
+        -- period-framing: expected CHIRP_COUNT delta over the capture window
+        variable v_chirps                       : integer;
     begin
         test_runner_setup(runner, runner_cfg);
+        s_axi_aresetn <= '0';
         wait_clock(s_axi_aclk, 10);
         s_axi_aresetn <= '1';
         axi_init;
         if run("axi-auto") then
             info("Hello world!");
             -----------------------------
-            -- 1. READ MAGIC -> 0x464D4331
+            -- 1. READ MAGIC -> 0x464D4332 ("FMC2")
             -----------------------------
             axi_read(x"00");
             check(
-            s_axi_rdata = x"464D4331",
+            s_axi_rdata = x"464D4332",
             "Mismatch! Actual=" &
             to_hstring(s_axi_rdata) &
-            " vs Expected=0x464D4331"
+            " vs Expected=0x464D4332"
             );
 
             -----------------------------
@@ -454,15 +512,35 @@ begin
             " vs Expected=0xCAFEBABE"
             );
             -----------------------------
-            -- 3. READ UNMAPPED SPACE (0x10)
+            -- 3. READ UNMAPPED SPACE (0x30)
             --  Should not hang bus!
             -----------------------------
-            axi_read(x"28");
+            axi_read(x"30");
             check(
             s_axi_rdata = x"DEAD_C0DE",
             "Mismatch! Actual=" &
             to_hstring(s_axi_rdata) &
             " vs Expected=0xDEADC0DE"
+            );
+            -----------------------------
+            -- 3b. STATUS (0x34, RO): bit 0 tracks i_dac_enable_0 through the
+            --     l_clk -> s_axi_aclk 2-FF sync.
+            -----------------------------
+            i_dac_enable_0 <= '0';
+            wait_clock(s_axi_aclk, 4);
+            axi_read(x"34");
+            check(
+            s_axi_rdata = x"0000_0000",
+            "STATUS(dac_enable_0=0) Actual=" & to_hstring(s_axi_rdata) &
+            " vs Expected=0x00000000"
+            );
+            i_dac_enable_0 <= '1';
+            wait_clock(s_axi_aclk, 4);
+            axi_read(x"34");
+            check(
+            s_axi_rdata = x"0000_0001",
+            "STATUS(dac_enable_0=1) Actual=" & to_hstring(s_axi_rdata) &
+            " vs Expected=0x00000001"
             );
             -----------------------------
             -- 4. WRITE CTRL = 0x0...01
@@ -488,24 +566,23 @@ begin
             );
             v_integer := to_integer(unsigned(s_axi_rdata));
             for i in 0 to 9 loop
-                wait until rising_edge(i_adc_valid
-                );
+                wait until rising_edge(i_adc_valid);
             end loop;
             wait until rising_edge(s_axi_aclk);
             axi_read(x"0C");
             check(
-            unsigned(s_axi_rdata) > v_integer + 10,
+            unsigned(s_axi_rdata) >= v_integer + 9,
             "Mismatch! Actual=" &
             integer'image(to_integer(unsigned(s_axi_rdata))) &
             " vs Expected=" &
-            integer'image(v_integer + 10)
+            integer'image(v_integer + 9)
             );
             check(
-            unsigned(s_axi_rdata) < v_integer + 10 + (10 + 2),
+            unsigned(s_axi_rdata) < v_integer + 9 + (10 + 2),
             "Mismatch! Actual=" &
             integer'image(to_integer(unsigned(s_axi_rdata))) &
             " vs Expected=" &
-            integer'image(v_integer + 10)
+            integer'image(v_integer + 9 + (10 + 2))
             );
             -----------------------------
             -- 5. WRITE CTRL = 0x0...00
@@ -519,19 +596,19 @@ begin
             to_hstring(s_axi_rdata) &
             " vs Expected=0x0000_0000"
             );
-            -- Check fake data
+            -- Check fake data: with the ramp disabled the core passes the ADC
+            -- input straight through, so o_adc_data_0 must carry the static
+            -- pattern driven by p_adc_data.
             wait_clock(l_clk);
             wait until o_adc_valid = '1' for C_TIMEOUT;
-            v_integer := to_integer(unsigned(o_adc_data_0));
             for i in 0 to 9 loop
                 wait until rising_edge(i_adc_valid);
             end loop;
             check(
-            unsigned(o_adc_data_0) = v_integer,
+            o_adc_data_0 = x"1234",
             "Mismatch! Actual=" &
-            integer'image(to_integer(unsigned(o_adc_data_0))) &
-            " vs Expected=" &
-            integer'image(v_integer)
+            to_hstring(o_adc_data_0) &
+            " vs Expected=0x1234"
             );
             -----------------------------
             -- 6. BACK-TO-BACK TRANSACTIONS
@@ -578,10 +655,184 @@ begin
             tb_capture_en <= '1';
             wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
             tb_capture_en <= '0';
+        elsif run("mux-sanity") then
+            -- Two parts, both with the datapath in its
+            -- reset/default routing:
+            --   (a) CTRL = 0  -> every output port is a registered (one l_clk)
+            --       passthrough of its input (fmcw_core.vhd:353-367).
+            --   (b) ramp_en | rx_dbg_mux set together -> ramp_en wins, i.e.
+            --       o_adc_data_0 follows the valid counter, not the debug bus
+
+            -----------------------------
+            -- (a) CTRL = 0: registered passthrough
+            -----------------------------
+            axi_write(x"04", x"0000_0000");
+            wait_clock(l_clk, 4); -- let CTRL cross the p_cdc_a synchroniser
+
+            for i in 0 to 3 loop
+                -- snapshot the inputs at edge k ...
+                wait until rising_edge(l_clk);
+                v_dac0 := i_dac_data_0;
+                v_dac1 := i_dac_data_1;
+                v_tdd  := i_tdd_sync;
+                v_aval := i_adc_valid;
+                v_adc0 := i_adc_data_0;
+                v_adc1 := i_adc_data_1;
+                v_adc2 := i_adc_data_2;
+                v_adc3 := i_adc_data_3;
+                v_aen0 := i_adc_enable_0;
+                v_aen1 := i_adc_enable_1;
+                v_aen2 := i_adc_enable_2;
+                v_aen3 := i_adc_enable_3;
+                -- ... and check the outputs one l_clk later
+                wait until rising_edge(l_clk);
+                check(o_dac_data_0 = v_dac0,
+                "DAC0 passthrough: " & to_hstring(o_dac_data_0) & " /= d1 " & to_hstring(v_dac0));
+                check(o_dac_data_1 = v_dac1,
+                "DAC1 passthrough: " & to_hstring(o_dac_data_1) & " /= d1 " & to_hstring(v_dac1));
+                check(o_dma_sync = v_tdd, "o_dma_sync is not i_tdd_sync delayed one l_clk");
+                check(o_adc_valid = v_aval, "o_adc_valid is not i_adc_valid delayed one l_clk");
+                check(o_adc_data_0 = v_adc0,
+                "ADC0 passthrough: " & to_hstring(o_adc_data_0) & " /= d1 " & to_hstring(v_adc0));
+                check(o_adc_data_1 = v_adc1,
+                "ADC1 passthrough: " & to_hstring(o_adc_data_1) & " /= d1 " & to_hstring(v_adc1));
+                check(o_adc_data_2 = v_adc2,
+                "ADC2 passthrough: " & to_hstring(o_adc_data_2) & " /= d1 " & to_hstring(v_adc2));
+                check(o_adc_data_3 = v_adc3,
+                "ADC3 passthrough: " & to_hstring(o_adc_data_3) & " /= d1 " & to_hstring(v_adc3));
+                check(o_adc_enable_0 = v_aen0, "o_adc_enable_0 passthrough failed");
+                check(o_adc_enable_1 = v_aen1, "o_adc_enable_1 passthrough failed");
+                check(o_adc_enable_2 = v_aen2, "o_adc_enable_2 passthrough failed");
+                check(o_adc_enable_3 = v_aen3, "o_adc_enable_3 passthrough failed");
+            end loop;
+
+            -----------------------------
+            -- (b) ramp_en | rx_dbg_mux -> ramp wins
+            -- Both sampled two l_clk after an i_adc_valid strobe (settled),
+            -- exactly 20 strobes apart. The valid counter (ramp path)
+            -- advances once per strobe, so o_adc_data_0 must move by +20.
+            -- If rx_dbg_mux had won, o_adc_data_0 would be the (NCO-idle,
+            -- non-counting) debug bus instead.
+            -----------------------------
+            axi_write(x"04", x"0000_0011"); -- CTRL_RAMP_EN | CTRL_RX_DBG_MUX
+            wait_clock(l_clk, 4);
+
+            wait until rising_edge(i_adc_valid);
+            wait_clock(l_clk, 2);
+            v_a := unsigned(o_adc_data_0);
+            for i in 0 to 19 loop
+                wait until rising_edge(i_adc_valid);
+            end loop;
+            wait_clock(l_clk, 2);
+            v_b := unsigned(o_adc_data_0);
+            check((v_b - v_a) = to_unsigned(20, G_DATA_WIDTH),
+            "ramp_en must win over rx_dbg_mux: o_adc_data_0 moved by " &
+            integer'image(to_integer(v_b - v_a)) & ", expected 20");
         elsif run("commit-atomicity") then
-            null;
+            -- Guide 3.1. Start on set A; partway through the capture write set
+            -- B to FTW_START/SLOPE/SWEEP_LEN and pulse COMMIT. A sawtooth
+            -- reconfigure must land atomically at the *next period boundary* -
+            -- phase resets, r_ftw reloads FTW_START - so post_check's reference
+            -- is A up to boundary k, B after. commit_at is chosen early in its
+            -- period so the AXI burst + CDC finish with margin before k.
+            -- (The "config latched while nco_en=0 is live from sample 0" half
+            -- of 3.1 is already exercised by the auto test.)
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            axi_write(x"04", x"0000_0000");                             -- sawtooth, NCO off
+            axi_write(x"20", x"0000_0001");                            -- commit A
+            axi_write(x"04", std_logic_vector(to_unsigned(2 + 4, 32))); -- CTRL_NCO_EN | CTRL_TX_SRC
+
+            wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
+            tb_capture_en <= '1';
+
+            wait until tb_capture_cnt = integer'value(C_TB_CONFIG.commit_at);
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start_b));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope_b));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len_b));
+            -- 3.1 shadow readback: FTW_START (AXI-domain r_ftw_start) must
+            -- already read back B, before the commit lands in the datapath.
+            axi_read(x"10");
+            check(s_axi_rdata = f_dec_str_to_slv32(C_TB_CONFIG.ftw_start_b),
+            "FTW_START shadow readback: " & to_hstring(s_axi_rdata) & " /= B " &
+            to_hstring(f_dec_str_to_slv32(C_TB_CONFIG.ftw_start_b)));
+            axi_write(x"20", x"0000_0001");                            -- commit B
+
+            wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
+            tb_capture_en <= '0';
         elsif run("strobe-drop") then
-            null;
+            -- Guide check 5. Same NCO setup as "auto" (sawtooth), but partway
+            -- through the capture i_dac_valid_0 is suppressed for
+            -- C_STROBE_DROP_GAP l_clk cycles. i_dac_valid_0 is the chirp
+            -- generator's only i_new_sample_request, so the captured sequence
+            -- must be byte-identical to the gap-free reference -> post_check is
+            -- reused unchanged. Phase / FTW / valid-counter drift during the
+            -- gap shows up as mismatches from sample C_STROBE_DROP_K onward.
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            v_ctrl := 0;
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := 8; -- CTRL_TRIANGLE_EN
+            end if;
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
+            axi_write(x"20", x"0000_0001"); -- commit
+            v_ctrl := 2 + 4; -- CTRL_NCO_EN | CTRL_TX_SRC
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := v_ctrl + 8;
+            end if;
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
+
+            wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
+            tb_capture_en <= '1';
+
+            -- clean run up to the drop point
+            wait until tb_capture_cnt = C_STROBE_DROP_K;
+            -- suppress strobes for a stretch (counter keeps running, so they
+            -- resume in phase), then let the capture finish
+            tb_strobe_en <= '0';
+            wait_clock(l_clk, C_STROBE_DROP_GAP);
+            tb_strobe_en <= '1';
+            wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
+            tb_capture_en <= '0';
+        elsif run("period-framing") then
+            -- Guide check 2: period framing + CHIRP_COUNT. Same sawtooth NCO
+            -- run as "auto", plus CTRL_SYNC_SRC so o_dma_sync carries
+            -- chirp_generator's new_period marker (p_capture logs it as the
+            -- 3rd column; the Python post_check checks one uniformly spaced
+            -- marker per period). CHIRP_COUNT (0x1C) is gray-coded across into
+            -- s_axi_aclk; it is read with the NCO frozen (tb_strobe_en = '0',
+            -- no i_new_sample_request) at both ends so the delta is exactly
+            -- the number of periods produced during the capture window.
+            tb_strobe_en <= '0';
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            axi_write(x"04", x"0000_0000");                                  -- sawtooth, NCO off
+            axi_write(x"20", x"0000_0001");                                 -- commit
+            axi_write(x"04", std_logic_vector(to_unsigned(2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
+
+            wait_clock(l_clk, 20);                                          -- let the gray sync settle
+            axi_read(x"1C");
+            v_integer := to_integer(unsigned(s_axi_rdata));                 -- CHIRP_COUNT baseline (NCO frozen -> 0)
+
+            tb_strobe_en <= '1';
+            wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
+            tb_capture_en <= '0';
+            tb_strobe_en  <= '0';                                          -- freeze the NCO again
+
+            wait_clock(l_clk, 20);
+            axi_read(x"1C");
+            -- one new_period per sawtooth period -> ceil(capture_samples / chirp_len)
+            v_chirps := (integer'value(C_TB_CONFIG.capture_samples) + integer'value(C_TB_CONFIG.chirp_len) - 1)
+                        / integer'value(C_TB_CONFIG.chirp_len);
+            check(to_integer(unsigned(s_axi_rdata)) - v_integer = v_chirps,
+            "CHIRP_COUNT delta = " &
+            integer'image(to_integer(unsigned(s_axi_rdata)) - v_integer) &
+            ", expected " & integer'image(v_chirps));
         end if;
         test_runner_cleanup(runner);
     end process main;

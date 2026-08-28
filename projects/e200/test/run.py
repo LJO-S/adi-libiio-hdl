@@ -157,6 +157,28 @@ TB_SWEEP_LEN = 64
 
 nco_checker_obj = nco_checker()
 
+_base_ftw_start, _base_ftw_slope, _base_sweep_len = chirp_ftw(
+    TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
+)
+
+# decode() in the tb reads the set-B / commit_at keys at elaboration time for
+# every config, but only the commit-atomicity test uses them. Everything else
+# gets these harmless placeholders.
+COMMIT_KEYS_UNUSED = dict(ftw_start_b=0, ftw_slope_b=0, chirp_len_b=0, commit_at=0)
+
+BASE_CONFIG = dict(
+    ftw_start=_base_ftw_start,
+    ftw_slope=_base_ftw_slope,
+    chirp_len=_base_sweep_len,
+    triangle_en=0,
+    capture_samples=8 * _base_sweep_len + 4,
+    **COMMIT_KEYS_UNUSED,
+)
+testbench.set_generic("G_TB_CONFIG", encode(BASE_CONFIG))
+
+# Drop the DDS ROM into each config's sim dir
+testbench.set_pre_config(nco_checker_obj.pre_config_wrapper())
+
 for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
     ftw_start, ftw_slope, sweep_len = chirp_ftw(
         TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
@@ -172,6 +194,7 @@ for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
         # leg turnaround too) is actually exercised, not just the first
         # sweep from a clean reset.
         capture_samples=8 * sweep_len + 4,
+        **COMMIT_KEYS_UNUSED,
     )
 
     test.add_config(
@@ -180,6 +203,75 @@ for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
         pre_config=nco_checker_obj.pre_config_wrapper(),
         post_check=nco_checker_obj.post_check_wrapper(a_cfg=config, a_fs_hz=TB_FS_HZ),
     )
+
+# strobe-drop (guide check 5): sawtooth NCO run (BASE_CONFIG is exactly that),
+# but the tb suppresses i_dac_valid_0 for a stretch mid-capture. Gating the
+# strobe must not perturb the sample sequence, so the reference is unchanged
+# and post_check is reused verbatim - a phase/FTW/counter drift during the gap
+# surfaces as mismatches from the drop point on.
+testbench.test("strobe-drop").add_config(
+    name="sawtooth",
+    generics=dict(G_TB_CONFIG=encode(BASE_CONFIG)),
+    pre_config=nco_checker_obj.pre_config_wrapper(),
+    post_check=nco_checker_obj.post_check_wrapper(a_cfg=BASE_CONFIG, a_fs_hz=TB_FS_HZ),
+)
+
+# commit-atomicity (guide 3.1): start on set A, then mid-run write set B to
+# FTW_START/SLOPE/SWEEP_LEN + COMMIT. A sawtooth commit lands exactly at the
+# next period boundary k (phase -> 0, r_ftw reloads FTW_START), so the
+# reference is A for [0, k) and B for [k, n). B differs in all three fields
+# (half the BW, shorter sweep) to exercise the full atomic reload. commit_at
+# is early in period 1 so the AXI burst + CDC settle well before k.
+_ca_b_start, _ca_b_slope, _ca_b_len = chirp_ftw(TB_BW_HZ / 2, 48 / TB_FS_HZ, TB_FS_HZ)
+CA_COMMIT_AT = _base_sweep_len + _base_sweep_len // 4  # 80
+CA_K = _base_sweep_len * -(-(CA_COMMIT_AT + 1) // _base_sweep_len)  # 128
+CA_CAPTURE = 8 * _base_sweep_len + 4  # 516
+
+commit_cfg = dict(
+    ftw_start=_base_ftw_start,
+    ftw_slope=_base_ftw_slope,
+    chirp_len=_base_sweep_len,
+    triangle_en=0,
+    capture_samples=CA_CAPTURE,
+    ftw_start_b=_ca_b_start,
+    ftw_slope_b=_ca_b_slope,
+    chirp_len_b=_ca_b_len,
+    commit_at=CA_COMMIT_AT,
+)
+testbench.test("commit-atomicity").add_config(
+    name="sawtooth",
+    generics=dict(G_TB_CONFIG=encode(commit_cfg)),
+    pre_config=nco_checker_obj.pre_config_wrapper(),
+    post_check=nco_checker_obj.commit_post_check_wrapper(
+        a_cfg_a=dict(
+            ftw_start=_base_ftw_start,
+            ftw_slope=_base_ftw_slope,
+            chirp_len=_base_sweep_len,
+            capture_samples=CA_CAPTURE,
+        ),
+        a_cfg_b=dict(
+            ftw_start=_ca_b_start,
+            ftw_slope=_ca_b_slope,
+            chirp_len=_ca_b_len,
+        ),
+        a_commit_k=CA_K,
+        a_fs_hz=TB_FS_HZ,
+    ),
+)
+
+# period-framing (guide check 2): sawtooth NCO run (BASE_CONFIG) with
+# CTRL_SYNC_SRC set so o_dma_sync carries chirp_generator's new_period marker.
+# The tb logs it as output_data.txt's 3rd column and reads CHIRP_COUNT (0x1C,
+# gray-synced) with the NCO frozen at both ends. post_check checks the NCO
+# samples bit-exact and one uniformly-spaced o_dma_sync marker per period.
+testbench.test("period-framing").add_config(
+    name="sawtooth",
+    generics=dict(G_TB_CONFIG=encode(BASE_CONFIG)),
+    pre_config=nco_checker_obj.pre_config_wrapper(),
+    post_check=nco_checker_obj.framing_post_check_wrapper(
+        a_cfg=BASE_CONFIG, a_fs_hz=TB_FS_HZ, a_expect_offset=0
+    ),
+)
 # ============================================================
 VU.add_compile_option("modelsim.vcom_flags", ["+acc=npr", '+cover="sbcef'])
 # ============================================================

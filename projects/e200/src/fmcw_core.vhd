@@ -79,14 +79,18 @@ entity fmcw_core is
         o_dac_data_0 : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_dac_data_1 : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         -- DMA sync mux
-        i_tdd_sync : in std_logic; -- from axi_tdd_0 (tdd_channel_1)
-        o_dma_sync : out std_logic -- to axi_ad9361_adc_dma (sync)
+        i_tdd_sync : in std_logic;  -- from axi_tdd_0 (tdd_channel_1)
+        o_dma_sync : out std_logic; -- to axi_ad9361_adc_dma (sync)
+        --------------------------
+        -- Debug
+        --------------------------
+        i_dac_enable_0 : in std_logic
     );
 end entity fmcw_core;
 
 architecture rtl of fmcw_core is
     -- Constants
-    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4331"; -- ascii FMC(verno)
+    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4332"; -- ascii FMC(verno) 
     -------------
     -- Types
     -------------
@@ -125,6 +129,7 @@ architecture rtl of fmcw_core is
     signal r_rx_dbg_mux_meta, r_rx_dbg_mux   : std_logic := '0';
     signal r_sync_src_meta, r_sync_src       : std_logic := '0';
     signal r_commit_meta, r_commit_b         : std_logic := '0';
+    signal r_dac_en0_meta, r_dac_en0_sync    : std_logic := '0'; -- i_dac_enable_0 into s_axi_aclk (STATUS 0x34)
 
     signal r_commit_b_d1 : std_logic := '0';
     signal w_commit_re   : std_logic := '0';
@@ -146,6 +151,7 @@ architecture rtl of fmcw_core is
     attribute ASYNC_REG of r_rx_dbg_mux_meta, r_rx_dbg_mux                   : signal is "TRUE";
     attribute ASYNC_REG of r_sync_src_meta, r_sync_src                       : signal is "TRUE";
     attribute ASYNC_REG of r_commit_meta, r_commit_b                         : signal is "TRUE";
+    attribute ASYNC_REG of r_dac_en0_meta, r_dac_en0_sync                    : signal is "TRUE";
     attribute ASYNC_REG of r_chirp_counter_gray_meta, r_chirp_counter_gray_b : signal is "TRUE";
     attribute ASYNC_REG of r_valid_counter_gray_meta, r_valid_counter_gray_b : signal is "TRUE";
     -- -------------
@@ -235,6 +241,14 @@ begin
                     when x"2C" =>
                         -- IF_SEL
                         s_axi_rdata <= std_logic_vector(r_if_sel);
+                    when x"34" =>
+                        -- STATUS (read-only)
+                        --   bit 0 = axi_ad9361 dac_enable_i0. When 0 the AD9361
+                        --   is sourcing its own internal DDS (dac_data_sel /=
+                        --   4'h2) and o_dac_data_* / the NCO are discarded.
+                        --   Guide Section 1.
+                        s_axi_rdata    <= (others => '0');
+                        s_axi_rdata(0) <= r_dac_en0_sync;
                     when others =>
                         s_axi_rdata <= x"DEADC0DE";
                 end case;
@@ -341,6 +355,9 @@ begin
             -- TODO needs correct constrs
             r_chirp_counter_gray_meta <= r_chirp_counter_gray_a;
             r_chirp_counter_gray_b    <= r_chirp_counter_gray_meta;
+            -- DAC enable status (single async bit -> 2-FF sync)
+            r_dac_en0_meta <= i_dac_enable_0;
+            r_dac_en0_sync <= r_dac_en0_meta;
         end if;
     end process p_cdc_b;
     -- ==========================================================================

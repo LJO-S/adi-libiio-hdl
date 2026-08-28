@@ -277,7 +277,16 @@ if {[llength $custom_vhdl_files] > 0} {
     puts "ERROR: No VHDL files found in $ad_hdl_dir/projects/e200/src/"
     exit 1
 }
+
+# dds_lut reads this ROM at elaboration; add it to the project so a relative
+# path resolves (dds_lut.vhd's G_INIT_FILE default is the bare name).
+add_files -norecurse $ad_hdl_dir/projects/e200/src/nco/dds/dds_init.txt
+
 create_bd_cell -type module -reference fmcw_core fmcw_core_0
+# Set the ROM path immediately - before any connections - so the window between
+# cell creation and the generic being set is as small as possible. Parent
+# generics have no default, so a missing set_property still fails loudly.
+set_property CONFIG.G_DDS_INIT_FILE $ad_hdl_dir/projects/e200/src/nco/dds/dds_init.txt [get_bd_cells fmcw_core_0]
 # -----------------------------------------------------------------------
 
 # connections
@@ -307,8 +316,7 @@ ad_connect axi_ad9361/adc_enable_q0 rx_fir_decimator/enable_in_1
 ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
 
 # ---------------------- custom FMCW core ----------------------
-# generics
-set_property CONFIG.G_DDS_INIT_FILE $ad_hdl_dir/projects/e200/src/nco/dds/dds_lut.txt [get_bd_cells fmcw_core_0]
+# (G_DDS_INIT_FILE is set right after create_bd_cell, above)
 
 # clock/reset
 ad_connect axi_ad9361/l_clk fmcw_core_0/l_clk
@@ -355,6 +363,7 @@ ad_connect fmcw_core_0/i_dac_data_0 tx_fir_interpolator/data_out_0
 ad_connect fmcw_core_0/i_dac_data_1 tx_fir_interpolator/data_out_1
 ad_connect axi_ad9361/dac_data_i0 fmcw_core_0/o_dac_data_0
 ad_connect axi_ad9361/dac_data_q0 fmcw_core_0/o_dac_data_1
+ad_connect fmcw_core_0/i_dac_enable_0 axi_ad9361/dac_enable_i0
 
 #-------------
 # TDD SYNC

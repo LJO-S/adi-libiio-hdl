@@ -15,6 +15,10 @@ M_DEPS += ../../library/common/ad_bus_mux.v
 M_DEPS += ../../library/axi_tdd/scripts/axi_tdd.tcl
 M_DEPS += ../../library/axi_ad9361/axi_ad9361_delay.tcl
 M_DEPS += src/fmcw_core.vhd
+M_DEPS += src/nco/chirp_generator.vhd
+M_DEPS += src/nco/dds/chirp_dds.vhd
+M_DEPS += src/nco/dds/dds_lut.vhd
+M_DEPS += src/nco/dds/dds_init.txt
 
 LIB_DEPS += axi_ad9361
 LIB_DEPS += axi_dmac
