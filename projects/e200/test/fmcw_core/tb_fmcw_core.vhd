@@ -115,6 +115,10 @@ architecture bench of fmcw_core_tb is
     -- Tb
     signal tb_lclk_divider : unsigned(31 downto 0) := (others => '0');
     signal tb_dac_cnt      : natural range 0 to C_DAC_VALID_PERIOD - 1 := 0;
+    signal tb_dac_ramp     : signed(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    -- Sample-capture handshake (p_capture <-> main)
+    signal tb_capture_en   : std_logic := '0'; -- main arms, p_capture obeys
+    signal tb_capture_cnt  : natural   := 0;   -- samples written so far (p_capture drives)
     -- Functions
     -------------------------
     -- Procedures
@@ -199,15 +203,40 @@ begin
         if rising_edge(l_clk) then
             tb_lclk_divider <= tb_lclk_divider + 1;
             if tb_dac_cnt = C_DAC_VALID_PERIOD - 1 then
-                tb_dac_cnt <= 0;
+                tb_dac_cnt  <= 0;
+                tb_dac_ramp <= tb_dac_ramp + 1; -- advance once per DAC sample
             else
                 tb_dac_cnt <= tb_dac_cnt + 1;
             end if;
-            i_dac_data_0 <= std_logic_vector(to_signed(integer(real(2 ** (G_DATA_WIDTH - 1) - 1) * sin(2.0 * math_pi * real(to_integer(tb_lclk_divider(31 downto 4))) / (2.0 ** 28.0))), G_DATA_WIDTH));
-            i_dac_data_1 <= std_logic_vector(to_signed(integer(real(2 ** (G_DATA_WIDTH - 1) - 1) * sin(2.0 * math_pi * real(to_integer(tb_lclk_divider(31 downto 4))) / (2.0 ** 28.0) + math_pi / 2.0)), G_DATA_WIDTH));
+            -- Ramp test pattern on the DAC inputs: I = ramp, Q = -ramp so the
+            -- two channels stay easy to tell apart in a waveform dump. Wraps
+            -- naturally every 2**G_DATA_WIDTH samples.
+            i_dac_data_0 <= std_logic_vector(tb_dac_ramp);
+            i_dac_data_1 <= std_logic_vector(-tb_dac_ramp);
         end if;
     end process;
     i_dac_valid_0 <= '1' when tb_dac_cnt = 0 else '0';
+    -- ==========================================================================
+    -- Sample capture
+    -- Runs independently of main so AXI transactions can proceed while the
+    -- NCO/dechirp output is streaming. While tb_capture_en is high, every
+    -- i_dac_valid_0 strobe appends "o_dac_data_0 o_dac_data_1" to
+    -- output_data.txt and bumps tb_capture_cnt. main arms it, polls
+    -- tb_capture_cnt, and disarms.
+    p_capture : process (l_clk)
+        file v_output_file  : text open write_mode is output_path(runner_cfg) & "/output_data.txt";
+        variable v_line     : line;
+    begin
+        if rising_edge(l_clk) then
+            if tb_capture_en = '1' and i_dac_valid_0 = '1' then
+                write(v_line, o_dac_data_0);
+                write(v_line, string'(" "));
+                write(v_line, o_dac_data_1);
+                writeline(v_output_file, v_line);
+                tb_capture_cnt <= tb_capture_cnt + 1;
+            end if;
+        end if;
+    end process;
     -- ==========================================================================
     main : process
         variable v_seed1, v_seed2 : positive := 999;
@@ -395,8 +424,6 @@ begin
 
         variable v_integer : integer;
         variable v_ctrl    : integer;
-        variable v_line    : line;
-        file v_output_file : text open write_mode is output_path(runner_cfg) & "/output_data.txt";
     begin
         test_runner_setup(runner, runner_cfg);
         wait_clock(s_axi_aclk, 10);
@@ -540,20 +567,17 @@ begin
             end if;
             axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
             -----------------------------
-            -- Mimic AD9361 DAC interface: latch o_dac_data on each
-            -- i_dac_valid_0 strobe (period = C_DAC_VALID_PERIOD l_clk).
-            -- The first strobe after nco_en triggers sample 0; by the
-            -- next strobe the 7-stage pipeline has settled and sample 0
-            -- sits on o_dac_data_0/1.
+            -- Mimic AD9361 DAC interface: p_capture latches o_dac_data on
+            -- each i_dac_valid_0 strobe (period = C_DAC_VALID_PERIOD l_clk).
+            -- The first strobe after nco_en triggers sample 0; by the next
+            -- strobe the 7-stage pipeline has settled and sample 0 sits on
+            -- o_dac_data_0/1. Arming right after a strobe makes p_capture
+            -- skip that first (pre-pipeline) strobe and start on the next.
             -----------------------------
             wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
-            for i in 0 to integer'value(C_TB_CONFIG.capture_samples) - 1 loop
-                wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
-                write(v_line, o_dac_data_0);
-                write(v_line, string'(" "));
-                write(v_line, o_dac_data_1);
-                writeline(v_output_file, v_line);
-            end loop;
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
+            tb_capture_en <= '0';
         elsif run("commit-atomicity") then
             null;
         elsif run("strobe-drop") then
