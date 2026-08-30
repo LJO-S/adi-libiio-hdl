@@ -273,6 +273,11 @@ set custom_vhdl_files [find_files $ad_hdl_dir/projects/e200/src/ "*.vhd"]
 if {[llength $custom_vhdl_files] > 0} {
     add_files -norecurse $custom_vhdl_files
     set_property FILE_TYPE "VHDL 2008" [get_files $custom_vhdl_files]
+    # Vivado's module-reference flow (create_bd_cell -type module -reference)
+    # rejects a VHDL 2008 *top* file (ERROR filemgmt 56-195). fmcw_core.vhd is
+    # the reference top and is VHDL-93-clean, so mark just it as plain VHDL;
+    # the NCO sub-files stay VHDL 2008.
+    set_property FILE_TYPE "VHDL" [get_files -quiet *fmcw_core.vhd]
 } else {
     puts "ERROR: No VHDL files found in $ad_hdl_dir/projects/e200/src/"
     exit 1

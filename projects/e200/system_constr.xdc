@@ -115,6 +115,7 @@ set_false_path -to [get_cells -hier -filter {name =~ *r_triangle_en_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_rx_dbg_mux_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_sync_src_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_commit_meta*}]
+set_false_path -to [get_cells -hier -filter {name =~ *r_dac_en0_meta*}]
 # Gray counters
 set_false_path -to [get_cells -hier -filter {name =~ *r_valid_counter_gray_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_chirp_counter_gray_meta*}]
