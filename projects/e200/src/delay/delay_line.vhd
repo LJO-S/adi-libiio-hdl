@@ -26,14 +26,20 @@ entity delay_line is
 end entity delay_line;
 
 architecture rtl of delay_line is
-    -- Constants
+    -- Storage is rounded up to a power of two so every i_delay value in
+    -- [0, 2**C_ADDR_BITS) is an in-range index. The port is C_ADDR_BITS wide and
+    -- i_delay is host-driven (DECHIRP_DLY over AXI in fmcw_core); an out-of-range
+    -- write must not alias to a wrong tap or run off the array bound. G_MAX_DELAY
+    -- is therefore a "provide at least this much delay" floor.
+    constant C_ADDR_BITS : integer := integer(ceil(log2(real(G_MAX_DELAY))));
+    constant C_DEPTH     : integer := 2 ** C_ADDR_BITS;
     -- Type
-    type t_delay_line is array (0 to G_MAX_DELAY - 1) of std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    type t_delay_line is array (0 to C_DEPTH - 1) of std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     -- Signals
-    signal r_delay              : unsigned(integer(ceil(log2(real(G_MAX_DELAY)))) - 1 downto 0) := (others => '0');
-    signal r_data_re_delay_line : t_delay_line                                                  := (others => (others => '0'));
-    signal r_data_im_delay_line : t_delay_line                                                  := (others => (others => '0'));
-    signal r_valid_delay_line   : std_logic_vector(G_MAX_DELAY - 1 downto 0)                    := (others => '0');
+    signal r_delay              : unsigned(C_ADDR_BITS - 1 downto 0)     := (others => '0');
+    signal r_data_re_delay_line : t_delay_line                           := (others => (others => '0'));
+    signal r_data_im_delay_line : t_delay_line                           := (others => (others => '0'));
+    signal r_valid_delay_line   : std_logic_vector(C_DEPTH - 1 downto 0) := (others => '0');
 begin
     -- ==========================================================================
     p_delay_line : process (clk)

@@ -59,6 +59,7 @@ architecture bench of mixer_dechirp_tb is
     -- TB control
     signal tb_stim_en     : std_logic := '0';
     signal tb_strobe_en   : std_logic := '1';
+    signal tb_dirty_gap   : std_logic := '0'; -- drive garbage on the buses while valid='0'
     signal tb_capture_en  : std_logic := '0';
     signal tb_capture_cnt : natural   := 0;
 begin
@@ -109,8 +110,15 @@ begin
                     i_tx_data_im <= v_tx_im;
                     i_rx_data_re <= v_rx_re;
                     i_rx_data_im <= v_rx_im;
+                elsif tb_dirty_gap = '1' then
+                    -- Bus moves every clock while valid='0'; a correct datapath
+                    -- ignores it (input-hold latches only on a sample pair).
+                    i_tx_data_re <= std_logic_vector(unsigned(i_tx_data_re) + 1);
+                    i_tx_data_im <= std_logic_vector(unsigned(i_tx_data_im) + 3);
+                    i_rx_data_re <= std_logic_vector(unsigned(i_rx_data_re) - 7);
+                    i_rx_data_im <= not i_rx_data_im;
                 end if;
-                -- valid follows strobe_en; data holds during gap
+                -- valid follows strobe_en; data holds (or churns) during the gap
                 i_tx_data_valid <= tb_strobe_en;
                 i_rx_data_valid <= tb_strobe_en;
             else
@@ -175,10 +183,10 @@ begin
             tb_capture_en <= '0';
             tb_stim_en    <= '0';
         elsif run("strobe-drop") then
-            -- Same setup as auto, but suppress valid for a stretch mid-capture.
-            -- File reading pauses during the gap (data holds, valid='0').
-            -- If the delay_line + valid pipeline handle this correctly, the
-            -- captured output is bit-identical to the gap-free reference.
+            -- Same setup as auto, but suppress valid for a stretch mid-capture
+            -- AND churn the buses during the gap (tb_dirty_gap). A correct
+            -- datapath ignores everything under valid='0', so the captured
+            -- output is bit-identical to the gap-free reference.
             reset <= '1';
             wait_clock(clk, 2);
             reset <= '0';
@@ -195,10 +203,12 @@ begin
             tb_capture_en <= '1';
             -- Clean run up to the drop point
             wait until tb_capture_cnt >= C_STROBE_DROP_K;
-            -- Suppress strobes for a stretch
+            -- Suppress strobes for a stretch, churning the buses meanwhile
+            tb_dirty_gap <= '1';
             tb_strobe_en <= '0';
             wait_clock(clk, C_STROBE_DROP_GAP);
             tb_strobe_en <= '1';
+            tb_dirty_gap <= '0';
             -- Let capture finish
             wait until tb_capture_cnt >= integer'value(C_TB_CONFIG.capture_samples);
             tb_capture_en <= '0';

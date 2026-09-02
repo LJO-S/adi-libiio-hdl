@@ -2,8 +2,7 @@
 -- Performs complex multiplication.
 -- Latency: 5 cc from the inputs to o_pr/o_pi (PIPE0 input register, then
 -- the add -> mult -> add chain in p_common/p_real/p_imag; o_pr/o_pi are a
--- concurrent read of the final r_pr/r_pi register). A consumer aligning a
--- valid strobe to the product must delay it by 5 cycles.
+-- concurrent read of the final r_pr/r_pi register). 
 -- ====================================================================
 library ieee;
 use ieee.std_logic_1164.all;
@@ -15,13 +14,15 @@ entity complex_mult is
         G_WIDTH_B : positive := 16
     );
     port (
-        clk   : in std_logic;
+        clk : in std_logic;
         -- Term A
         i_ar : in std_logic_vector(G_WIDTH_A - 1 downto 0);
         i_ai : in std_logic_vector(G_WIDTH_A - 1 downto 0);
         -- Term B
         i_br : in std_logic_vector(G_WIDTH_B - 1 downto 0);
         i_bi : in std_logic_vector(G_WIDTH_B - 1 downto 0);
+        -- Control
+        i_valid : in std_logic;
         -- Output
         o_pr : out std_logic_vector(G_WIDTH_A + G_WIDTH_B downto 0);
         o_pi : out std_logic_vector(G_WIDTH_A + G_WIDTH_B downto 0)
@@ -81,10 +82,12 @@ begin
     begin
         if rising_edge(clk) then
             -- PIPE 0
-            r_ar <= signed(i_ar);
-            r_ai <= signed(i_ai);
-            r_br <= signed(i_br);
-            r_bi <= signed(i_bi);
+            if (i_valid = '1') then
+                r_ar <= signed(i_ar);
+                r_ai <= signed(i_ai);
+                r_br <= signed(i_br);
+                r_bi <= signed(i_bi);
+            end if;
             -- PIPE 1
             r_ar_d1 <= r_ar;
             r_ai_d1 <= r_ai;

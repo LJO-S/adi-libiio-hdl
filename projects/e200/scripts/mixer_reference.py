@@ -3,10 +3,12 @@
 Matches the RTL: delay_line(TX, D) -> complex_mult(delayed_TX, conj(RX)) ->
 Q15 truncation (bits [30:15] of the 33-bit product).
 
-The delay_line shifts every clock (not gated by valid). With valid-every-clock
-stimulus (as tb_mixer_dechirp uses), delay D means D samples.
-The delay_line adds 2 clock cycles of overhead (1 shift-in + 1 output register), so
-delayed_TX[m] = TX[m - D - OVERHEAD].
+The delay_line advances on i_data_valid. With valid-every-clock stimulus (as
+tb_mixer_dechirp uses) a delay of D means D samples, plus DELAY_OVERHEAD = 2
+valid-samples of pipeline (1 shift-in + 1 output register): delayed_TX[m] =
+TX[m - D - OVERHEAD]. The mixer's output latency only shifts when the IF stream
+starts, not the TX-vs-RX alignment, so the checker (which starts from the first
+captured sample) is unaffected.
 """
 
 from pathlib import Path
@@ -15,6 +17,36 @@ from nco_reference import _accumulate_samples, dump_lut
 
 DELAY_OVERHEAD = 2
 DATA_WIDTH = 16
+INT16_MIN = -(1 << (DATA_WIDTH - 1))
+
+
+def _build_tx_rx(stim_cfg: dict):
+    """Build the (tx_re, tx_im, rx_re, rx_im) int16 stimulus from stim_cfg.
+
+    RX is TX delayed by ``target_delay`` (circular). Any indices in
+    ``saturate_rx`` are forced to the full-scale-negative code on both
+    components - the regression guard for mixer_dechirp's conj sign-extension
+    (mixer_golden handles INT16_MIN correctly, it never negates b_im).
+    """
+    tx_iq = _accumulate_samples(
+        stim_cfg["ftw_start"],
+        stim_cfg["ftw_slope"],
+        stim_cfg["chirp_len"],
+        bool(stim_cfg.get("triangle_en", False)),
+        stim_cfg["stim_samples"],
+    )
+    tx_re = np.real(tx_iq).astype(np.int16)
+    tx_im = np.imag(tx_iq).astype(np.int16)
+
+    target_delay = stim_cfg.get("target_delay", 0)
+    rx_re = np.roll(tx_re, target_delay)
+    rx_im = np.roll(tx_im, target_delay)
+
+    for idx in stim_cfg.get("saturate_rx", ()):
+        rx_re[idx] = INT16_MIN
+        rx_im[idx] = INT16_MIN
+
+    return tx_re, tx_im, rx_re, rx_im
 
 
 def _from_bin(bits: str) -> int:
@@ -67,19 +99,7 @@ class mixer_checker:
         def pre_config(output_path: str) -> bool:
             dump_lut(a_output_dir=output_path)
 
-            tx_iq = _accumulate_samples(
-                stim_cfg["ftw_start"],
-                stim_cfg["ftw_slope"],
-                stim_cfg["chirp_len"],
-                bool(stim_cfg.get("triangle_en", False)),
-                stim_cfg["stim_samples"],
-            )
-            tx_re = np.real(tx_iq).astype(np.int16)
-            tx_im = np.imag(tx_iq).astype(np.int16)
-
-            target_delay = stim_cfg.get("target_delay", 0)
-            rx_re = np.roll(tx_re, target_delay)
-            rx_im = np.roll(tx_im, target_delay)
+            tx_re, tx_im, rx_re, rx_im = _build_tx_rx(stim_cfg)
 
             stim_path = Path(output_path) / "stimulus.txt"
             with open(stim_path, "w") as f:
@@ -159,23 +179,15 @@ class mixer_checker:
         plt.close(fig)
 
     def post_check_wrapper(
-        self, stim_cfg: dict, delay: int, capture_samples: int, fs_hz: float,
+        self,
+        stim_cfg: dict,
+        delay: int,
+        capture_samples: int,
+        fs_hz: float,
         bw_hz: float = 50e6,
     ):
         def post_check(output_path: str) -> bool:
-            tx_iq = _accumulate_samples(
-                stim_cfg["ftw_start"],
-                stim_cfg["ftw_slope"],
-                stim_cfg["chirp_len"],
-                bool(stim_cfg.get("triangle_en", False)),
-                stim_cfg["stim_samples"],
-            )
-            tx_re = np.real(tx_iq).astype(np.int16)
-            tx_im = np.imag(tx_iq).astype(np.int16)
-
-            target_delay = stim_cfg.get("target_delay", 0)
-            rx_re = np.roll(tx_re, target_delay)
-            rx_im = np.roll(tx_im, target_delay)
+            tx_re, tx_im, rx_re, rx_im = _build_tx_rx(stim_cfg)
 
             ref_re, ref_im = mixer_golden(tx_re, tx_im, rx_re, rx_im, delay)
 
@@ -226,7 +238,7 @@ class mixer_checker:
                 fs_hz,
                 bw_hz,
                 stim_cfg["chirp_len"],
-                target_delay,
+                stim_cfg.get("target_delay", 0),
                 delay,
                 output_path,
             )

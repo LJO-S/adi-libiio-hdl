@@ -1,3 +1,9 @@
+-- TODO add description of the file and the entity
+-- 
+-- Name: mixer_dechirp.vhd
+-- Description: De-chirp mixing for FMCW radar applications
+-- Notes: Valid pipeline depth = complex_mult latency (5) + p_msb_cutout register (1).
+
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -45,13 +51,12 @@ architecture rtl of mixer_dechirp is
     constant C_PROD_MSB : integer := G_DATA_WIDTH + C_RX_WIDTH; -- complex_mult o_p'high
 
     -- Signals
-    signal w_tx_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal w_tx_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal w_tx_data_valid_out : std_logic;
-    signal w_if_data_re_out    : std_logic_vector(C_PROD_MSB downto 0);
-    signal w_if_data_im_out    : std_logic_vector(C_PROD_MSB downto 0);
-    -- Valid pipeline depth = complex_mult latency (5) + p_msb_cutout register (1).
-    -- Must track those if either changes, else valid skews from the data.
+    signal w_dly_tx_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_dly_tx_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_dly_tx_data_valid_out : std_logic;
+    signal w_sample_valid          : std_logic;
+    signal w_if_data_re_out        : std_logic_vector(C_PROD_MSB downto 0);
+    signal w_if_data_im_out        : std_logic_vector(C_PROD_MSB downto 0);
     signal r_if_data_valid_out_slv : std_logic_vector(5 downto 0) := (others => '0');
 begin
     -- ==========================================================================
@@ -73,13 +78,15 @@ begin
             i_data_im    => i_tx_data_im,
             i_data_valid => i_tx_data_valid,
             -- Output
-            o_data_re    => w_tx_data_re_out,
-            o_data_im    => w_tx_data_im_out,
-            o_data_valid => w_tx_data_valid_out
+            o_data_re    => w_dly_tx_data_re_out,
+            o_data_im    => w_dly_tx_data_im_out,
+            o_data_valid => w_dly_tx_data_valid_out
         );
     -- ==========================================================================
-    -- De-chirp mixing: IF = delayed_Tx * conj(Rx). Rx is sign-extended to
-    -- C_RX_WIDTH first so -Rx_im is exact even for the full-scale-negative code.
+    -- De-chirp mixing: IF = delayed_Tx * conj(Rx).
+    -- Rx sign-extended to C_RX_WIDTH so -Rx_im is exact at the full-scale-negative code.
+    -- i_valid gates complex_mult, so it only loads on a real sample pair.
+    w_sample_valid <= w_dly_tx_data_valid_out and i_rx_data_valid;
     complex_mult_inst : entity work.complex_mult
         generic map(
             G_WIDTH_A => G_DATA_WIDTH,
@@ -87,11 +94,14 @@ begin
         )
         port map
         (
-            clk  => clk,
-            i_ar => w_tx_data_re_out,
-            i_ai => w_tx_data_im_out,
-            i_br => std_logic_vector(resize(signed(i_rx_data_re), C_RX_WIDTH)),
-            i_bi => std_logic_vector(-resize(signed(i_rx_data_im), C_RX_WIDTH)), -- conj(Rx)
+            clk => clk,
+            -- Inputs
+            i_valid => w_sample_valid,
+            i_ar    => w_dly_tx_data_re_out,
+            i_ai    => w_dly_tx_data_im_out,
+            i_br    => std_logic_vector(resize(signed(i_rx_data_re), C_RX_WIDTH)),
+            i_bi    => std_logic_vector(-resize(signed(i_rx_data_im), C_RX_WIDTH)), -- conj(Rx)
+            -- Outputs
             o_pr => w_if_data_re_out,
             o_pi => w_if_data_im_out
         );
@@ -100,7 +110,7 @@ begin
     p_msb_cutout : process (clk)
     begin
         if rising_edge(clk) then
-            r_if_data_valid_out_slv <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high - 1 downto 0) & (w_tx_data_valid_out and i_rx_data_valid);
+            r_if_data_valid_out_slv <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high - 1 downto 0) & w_sample_valid;
             o_if_data_re            <= w_if_data_re_out(2 * G_DATA_WIDTH - 2 downto G_DATA_WIDTH - 1);
             o_if_data_im            <= w_if_data_im_out(2 * G_DATA_WIDTH - 2 downto G_DATA_WIDTH - 1);
         end if;

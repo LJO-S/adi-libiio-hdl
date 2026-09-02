@@ -284,22 +284,7 @@ MIXER_SWEEP_LEN = 512
 _mixer_ftw_start, _mixer_ftw_slope, _mixer_sweep_len = chirp_ftw(
     TB_BW_HZ, MIXER_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
 )
-MIXER_DELAY = 10
 MIXER_CAPTURE = 4 * MIXER_SWEEP_LEN + 4
-MIXER_STIM_SAMPLES = MIXER_CAPTURE + MIXER_DELAY + 20
-
-MIXER_STIM_CFG = dict(
-    ftw_start=_mixer_ftw_start,
-    ftw_slope=_mixer_ftw_slope,
-    chirp_len=_mixer_sweep_len,
-    stim_samples=MIXER_STIM_SAMPLES,
-    target_delay=170,
-)
-
-MIXER_CONFIG = dict(
-    delay=MIXER_DELAY,
-    capture_samples=MIXER_CAPTURE,
-)
 
 def _mixer_config(delay, target_delay, capture=MIXER_CAPTURE, triangle_en=False):
     stim_samples = capture + delay + 20
@@ -351,13 +336,23 @@ mixer_test.add_config(
 )
 
 # --- triangle chirp replica ---
-_tri_start, _tri_slope, _tri_len = chirp_ftw(
-    TB_BW_HZ, MIXER_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
-)
 _sc, _tc = _mixer_config(delay=10, target_delay=80, triangle_en=True)
-_sc.update(ftw_start=_tri_start, ftw_slope=_tri_slope, chirp_len=_tri_len)
 mixer_test.add_config(
     name="triangle",
+    generics=dict(G_TB_CONFIG=encode(_tc)),
+    pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
+    post_check=mixer_checker_obj.post_check_wrapper(
+        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+    ),
+)
+
+# --- rx-saturation: full-scale-negative Rx samples exercise the conj
+#     sign-extension in mixer_dechirp (fails if that widening is reverted) ---
+_sc, _tc = _mixer_config(delay=10, target_delay=170)
+_sc["saturate_rx"] = (100, 517, 1000, 1500, 2000)
+mixer_test.add_config(
+    name="rx-saturation",
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.post_check_wrapper(
