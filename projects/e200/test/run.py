@@ -34,7 +34,7 @@ sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 
 from common.fabric_regs import chirp_ftw
 from nco_reference import nco_checker
-from mixer_reference import mixer_checker
+from mixer_reference import mixer_checker, dechirp_checker
 
 
 # ============================================================
@@ -162,10 +162,14 @@ _base_ftw_start, _base_ftw_slope, _base_sweep_len = chirp_ftw(
     TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
 )
 
-# decode() in the tb reads the set-B / commit_at keys at elaboration time for
-# every config, but only the commit-atomicity test uses them. Everything else
-# gets these harmless placeholders.
-COMMIT_KEYS_UNUSED = dict(ftw_start_b=0, ftw_slope_b=0, chirp_len_b=0, commit_at=0)
+# decode() in the tb reads the set-B / commit_at / dechirp keys at elaboration
+# time for every config, but only commit-atomicity / dechirp use them. Everything
+# else gets these harmless placeholders (echo_delay must be >= 1: it is a
+# delay-line index in the tb).
+COMMIT_KEYS_UNUSED = dict(
+    ftw_start_b=0, ftw_slope_b=0, chirp_len_b=0, commit_at=0,
+    dechirp_dly=0, echo_delay=1,
+)
 
 BASE_CONFIG = dict(
     ftw_start=_base_ftw_start,
@@ -238,6 +242,8 @@ commit_cfg = dict(
     ftw_slope_b=_ca_b_slope,
     chirp_len_b=_ca_b_len,
     commit_at=CA_COMMIT_AT,
+    dechirp_dly=0,
+    echo_delay=1,
 )
 testbench.test("commit-atomicity").add_config(
     name="sawtooth",
@@ -273,6 +279,48 @@ testbench.test("period-framing").add_config(
         a_cfg=BASE_CONFIG, a_fs_hz=TB_FS_HZ, a_expect_offset=0
     ),
 )
+
+# dechirp (integration): NCO -> internal delay_line -> mixer -> IF_SEL mux ->
+# o_adc_data. The tb feeds i_adc_data a DECHIRP_ECHO-sample-delayed copy of
+# o_dac_data (echo shift register), writes DECHIRP_DLY (0x24) + IF_SEL (0x2C),
+# and captures o_adc_data_* on o_adc_valid. This is a plumbing/spectral check,
+# not bit-exact (mixer_dechirp_tb owns the numerics): the IF must be a clean
+# tone at the beat bin for the (echo - dechirp_dly) residual.
+DECHIRP_SWEEP_LEN = 256
+DECHIRP_ECHO = 20
+DECHIRP_DLY = 4
+_dc_start, _dc_slope, _dc_len = chirp_ftw(
+    TB_BW_HZ, DECHIRP_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
+)
+assert _dc_len == DECHIRP_SWEEP_LEN
+
+dechirp_cfg = dict(
+    ftw_start=_dc_start,
+    ftw_slope=_dc_slope,
+    chirp_len=_dc_len,
+    triangle_en=0,
+    capture_samples=4 * DECHIRP_SWEEP_LEN,
+    ftw_start_b=0,
+    ftw_slope_b=0,
+    chirp_len_b=0,
+    commit_at=0,
+    dechirp_dly=DECHIRP_DLY,
+    echo_delay=DECHIRP_ECHO,
+)
+dechirp_checker_obj = dechirp_checker()
+testbench.test("dechirp").add_config(
+    name="sawtooth",
+    generics=dict(G_TB_CONFIG=encode(dechirp_cfg)),
+    pre_config=dechirp_checker_obj.pre_config_wrapper(),
+    post_check=dechirp_checker_obj.post_check_wrapper(
+        chirp_len=_dc_len,
+        echo_delay=DECHIRP_ECHO,
+        dechirp_dly=DECHIRP_DLY,
+        capture_samples=4 * DECHIRP_SWEEP_LEN,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
+    ),
+)
 # ============================================================
 # mixer_dechirp_tb
 # ============================================================
@@ -286,17 +334,39 @@ _mixer_ftw_start, _mixer_ftw_slope, _mixer_sweep_len = chirp_ftw(
 )
 MIXER_CAPTURE = 4 * MIXER_SWEEP_LEN + 4
 
-def _mixer_config(delay, target_delay, capture=MIXER_CAPTURE, triangle_en=False):
-    stim_samples = capture + delay + 20
+def _mixer_config(
+    delay,
+    target_delay,
+    capture=MIXER_CAPTURE,
+    triangle_en=False,
+    ftw=None,
+    delay2=None,
+    retune_at=0,
+    skip_at=0,
+    skip_len=0,
+):
+    f_start, f_slope, f_len = ftw or (
+        _mixer_ftw_start,
+        _mixer_ftw_slope,
+        _mixer_sweep_len,
+    )
+    stim_samples = capture + max(delay, delay2 or 0) + skip_len + 20
     stim_cfg = dict(
-        ftw_start=_mixer_ftw_start,
-        ftw_slope=_mixer_ftw_slope,
-        chirp_len=_mixer_sweep_len,
+        ftw_start=f_start,
+        ftw_slope=f_slope,
+        chirp_len=f_len,
         stim_samples=stim_samples,
         target_delay=target_delay,
         triangle_en=triangle_en,
     )
-    tb_cfg = dict(delay=delay, capture_samples=capture)
+    tb_cfg = dict(
+        delay=delay,
+        capture_samples=capture,
+        delay2=delay if delay2 is None else delay2,
+        retune_at=retune_at,
+        skip_at=skip_at,
+        skip_len=skip_len,
+    )
     return stim_cfg, tb_cfg
 
 # --- chirp: positive residual, mid-range delay ---
@@ -358,6 +428,78 @@ mixer_test.add_config(
     post_check=mixer_checker_obj.post_check_wrapper(
         stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
         fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+    ),
+)
+
+# --- max-delay: delay_line top index / power-of-two sizing (DL3) ---
+_sc, _tc = _mixer_config(delay=255, target_delay=300)
+mixer_test.add_config(
+    name="max-delay",
+    generics=dict(G_TB_CONFIG=encode(_tc)),
+    pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=255),
+    post_check=mixer_checker_obj.post_check_wrapper(
+        stim_cfg=_sc, delay=255, capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+    ),
+)
+
+# --- overflow: TX*conj(RX) driven past +/-2**30 so the Q15 reduction must
+#     clamp, not wrap. Forced sample pairs line up at golden offset delay+2=12;
+#     covers +re / -re / +im / -im clamp. Fails if q15_sat() is reverted. ---
+_sc, _tc = _mixer_config(delay=10, target_delay=170)
+_OFS = 10 + 2
+_sc["force_tx"] = (
+    (200, 23170, 23170), (800, 23170, 23170),        # pr -> +clamp
+    (500, -23170, -23170), (1100, -23170, -23170),   # pr -> -clamp
+    (300, 23170, -23170), (900, 23170, -23170),      # pi -> -clamp
+    (600, 23170, 23170),                             # pi -> +clamp (rx im neg)
+)
+_sc["force_rx"] = (
+    (200 + _OFS, 32767, 32767), (800 + _OFS, 32767, 32767),
+    (500 + _OFS, 32767, 32767), (1100 + _OFS, 32767, 32767),
+    (300 + _OFS, 32767, 32767), (900 + _OFS, 32767, 32767),
+    (600 + _OFS, 32767, -32768),
+)
+mixer_test.add_config(
+    name="overflow",
+    generics=dict(G_TB_CONFIG=encode(_tc)),
+    pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
+    post_check=mixer_checker_obj.post_check_wrapper(
+        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+    ),
+)
+
+# --- delay-retune: DECHIRP_DLY rewritten mid-capture (the tune-by-eye path).
+#     Output is golden(delay) then golden(delay2) with no valid drop. ---
+_RETUNE_AT = MIXER_CAPTURE // 2
+_sc, _tc = _mixer_config(
+    delay=10, target_delay=170, delay2=120, retune_at=_RETUNE_AT
+)
+mixer_test.add_config(
+    name="delay-retune",
+    generics=dict(G_TB_CONFIG=encode(_tc)),
+    pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
+    post_check=mixer_checker_obj.retune_post_check_wrapper(
+        stim_cfg=_sc, delay=10, delay2=120, retune_at=_RETUNE_AT,
+        capture_samples=MIXER_CAPTURE, fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+    ),
+)
+
+# --- valid-skip: i_rx_data_valid held low mid-capture while TX valid + the
+#     stimulus file keep flowing. Output = golden with one contiguous hole,
+#     no permanent slip. ---
+_SKIP_AT, _SKIP_LEN = MIXER_CAPTURE // 2, 40
+_sc, _tc = _mixer_config(
+    delay=10, target_delay=170, skip_at=_SKIP_AT, skip_len=_SKIP_LEN
+)
+mixer_test.add_config(
+    name="valid-skip",
+    generics=dict(G_TB_CONFIG=encode(_tc)),
+    pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
+    post_check=mixer_checker_obj.skip_post_check_wrapper(
+        stim_cfg=_sc, delay=10, skip_at=_SKIP_AT, skip_len=_SKIP_LEN,
+        capture_samples=MIXER_CAPTURE, fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
     ),
 )
 

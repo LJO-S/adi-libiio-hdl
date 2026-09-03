@@ -1,13 +1,12 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
-
--- TODO rename all ADC data in .bd and cnstrs
-
+use ieee.math_real.all;
 entity fmcw_core is
     generic (
         G_DATA_WIDTH    : natural := 16;
-        G_DDS_INIT_FILE : string
+        G_DDS_INIT_FILE : string;
+        G_MAX_DELAY     : natural := 1024
     );
     port (
         l_clk : in std_logic; -- axi_ad9361 l_clk
@@ -90,7 +89,7 @@ end entity fmcw_core;
 
 architecture rtl of fmcw_core is
     -- Constants
-    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4332"; -- ascii FMC(verno) 
+    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4333"; -- ascii FMC(verno) 
     -------------
     -- Types
     -------------
@@ -107,20 +106,17 @@ architecture rtl of fmcw_core is
     signal r_valid_counter_gray_a    : unsigned(31 downto 0)         := (others => '0');
     signal r_valid_counter_gray_meta : unsigned(31 downto 0)         := (others => '0');
     signal r_valid_counter_gray_b    : unsigned(31 downto 0)         := (others => '0');
-
-    -- frequency tuning words
-    signal r_ftw_start   : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_ftw_slope   : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_sweep_len   : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_dechirp_dly : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_decim_sel   : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_if_sel      : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_commit_a    : std_logic                     := '0';
-
-    signal r_chirp_counter           : unsigned(31 downto 0) := (others => '0');
-    signal r_chirp_counter_gray_a    : unsigned(31 downto 0) := (others => '0');
-    signal r_chirp_counter_gray_meta : unsigned(31 downto 0) := (others => '0');
-    signal r_chirp_counter_gray_b    : unsigned(31 downto 0) := (others => '0');
+    signal r_ftw_start               : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_ftw_slope               : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_sweep_len               : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_dechirp_dly             : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_decim_sel               : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_if_sel_slv              : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_commit_a                : std_logic                     := '0';
+    signal r_chirp_counter           : unsigned(31 downto 0)         := (others => '0');
+    signal r_chirp_counter_gray_a    : unsigned(31 downto 0)         := (others => '0');
+    signal r_chirp_counter_gray_meta : unsigned(31 downto 0)         := (others => '0');
+    signal r_chirp_counter_gray_b    : unsigned(31 downto 0)         := (others => '0');
 
     signal r_ramp_en_meta, r_ramp_en         : std_logic := '0';
     signal r_nco_en_meta, r_nco_en           : std_logic := '0';
@@ -130,6 +126,8 @@ architecture rtl of fmcw_core is
     signal r_sync_src_meta, r_sync_src       : std_logic := '0';
     signal r_commit_meta, r_commit_b         : std_logic := '0';
     signal r_dac_en0_meta, r_dac_en0_sync    : std_logic := '0'; -- i_dac_enable_0 into s_axi_aclk (STATUS 0x34)
+    signal r_if_sel_meta                     : std_logic := '0';
+    signal r_if_sel                          : std_logic := '0';
 
     signal r_commit_b_d1 : std_logic := '0';
     signal w_commit_re   : std_logic := '0';
@@ -140,6 +138,10 @@ architecture rtl of fmcw_core is
     signal w_chirp_gen_data_out_valid      : std_logic;
     signal w_chirp_gen_data_out_new_period : std_logic;
     signal w_chirp_gen_cfg_ready_out       : std_logic;
+
+    signal w_dechirped_if_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal w_dechirped_if_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal w_dechirped_if_data_valid_out : std_logic                                   := '0';
     -------------
     -- Attributes
     -------------
@@ -154,6 +156,7 @@ architecture rtl of fmcw_core is
     attribute ASYNC_REG of r_dac_en0_meta, r_dac_en0_sync                    : signal is "TRUE";
     attribute ASYNC_REG of r_chirp_counter_gray_meta, r_chirp_counter_gray_b : signal is "TRUE";
     attribute ASYNC_REG of r_valid_counter_gray_meta, r_valid_counter_gray_b : signal is "TRUE";
+    attribute ASYNC_REG of r_if_sel_meta, r_if_sel                           : signal is "TRUE";
     -- -------------
     -- Functions
     -- -------------
@@ -240,7 +243,7 @@ begin
                         s_axi_rdata <= std_logic_vector(r_decim_sel);
                     when x"2C" =>
                         -- IF_SEL
-                        s_axi_rdata <= std_logic_vector(r_if_sel);
+                        s_axi_rdata <= std_logic_vector(r_if_sel_slv);
                     when x"34" =>
                         -- STATUS (read-only)
                         --   bit 0 = axi_ad9361 dac_enable_i0. 
@@ -299,7 +302,7 @@ begin
                     when x"28" =>
                         r_decim_sel <= s_axi_wdata;
                     when x"2C" =>
-                        r_if_sel <= s_axi_wdata;
+                        r_if_sel_slv <= s_axi_wdata;
                     when others =>
                         null;
                 end case;
@@ -338,6 +341,9 @@ begin
             -- Commit toggle
             r_commit_meta <= r_commit_a;
             r_commit_b    <= r_commit_meta;
+            -- IF SEL
+            r_if_sel_meta <= r_if_sel_slv(0);
+            r_if_sel      <= r_if_sel_meta;
         end if;
     end process p_cdc_a;
     -- ==========================================================================
@@ -384,17 +390,23 @@ begin
             -- Mux ADC data
             -- ---------------------------------------
             if (r_ramp_en = '1') then
+                -- Ramp debug (probably remove)
                 o_adc_data_0 <= std_logic_vector(r_valid_counter_a(o_adc_data_0'range));
             elsif (r_rx_dbg_mux = '1') then
+                -- NCO on ADC output for debug
                 o_adc_data_0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data_0'range));
                 o_adc_data_1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data_1'range));
+            elsif (r_if_sel = '1') then
+                -- De-chirped IF on ADC output
+                o_adc_data_0 <= w_dechirped_if_data_re_out;
+                o_adc_data_1 <= w_dechirped_if_data_im_out;
+                o_adc_valid  <= w_dechirped_if_data_valid_out;
             end if;
 
             -- ---------------------------------------
             -- Mux DAC data
             -- ---------------------------------------
             if (r_tx_src = '1') then
-                -- TODO when are these supposed to be clocked out? Dont we need a valid signal??
                 o_dac_data_0 <= w_chirp_gen_data_out_re(o_dac_data_0'range);
                 o_dac_data_1 <= w_chirp_gen_data_out_im(o_dac_data_1'range);
             end if;
@@ -465,8 +477,31 @@ begin
             o_data_new_period => w_chirp_gen_data_out_new_period
         );
     -- ==========================================================================
-    -- Delay Tx data to align with latency
-    -- ==========================================================================
     -- Mixer de-chirp
+    mixer_dechirp_inst : entity work.mixer_dechirp
+        generic map(
+            G_DATA_WIDTH => G_DATA_WIDTH,
+            G_MAX_DELAY  => G_MAX_DELAY
+        )
+        port map
+        (
+            clk   => l_clk,
+            reset => '0',
+            -- Delay
+            i_ctrl_delay       => r_dechirp_dly(integer(ceil(log2(real(G_MAX_DELAY)))) - 1 downto 0),
+            i_ctrl_delay_valid => r_cfg_valid,
+            -- Tx
+            i_tx_data_re    => w_chirp_gen_data_out_re,
+            i_tx_data_im    => w_chirp_gen_data_out_im,
+            i_tx_data_valid => w_chirp_gen_data_out_valid,
+            -- Rx
+            i_rx_data_re    => i_adc_data_0,
+            i_rx_data_im    => i_adc_data_1,
+            i_rx_data_valid => i_adc_valid,
+            -- Intermediate Frequency (IF) output
+            o_if_data_re    => w_dechirped_if_data_re_out,
+            o_if_data_im    => w_dechirped_if_data_im_out,
+            o_if_data_valid => w_dechirped_if_data_valid_out
+        );
     -- ==========================================================================
 end architecture;

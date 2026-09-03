@@ -33,6 +33,10 @@ architecture bench of fmcw_core_tb is
         ftw_slope_b     : string;
         chirp_len_b     : string;
         commit_at       : string;
+        -- dechirp: DECHIRP_DLY register value, and the tb echo shift-register
+        -- depth (i_adc_data = o_dac_data delayed by echo_delay samples).
+        dechirp_dly     : string;
+        echo_delay      : string;
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
@@ -46,7 +50,9 @@ architecture bench of fmcw_core_tb is
         ftw_start_b     => string(get(encoded_tb_config, "ftw_start_b")),
         ftw_slope_b     => string(get(encoded_tb_config, "ftw_slope_b")),
         chirp_len_b     => string(get(encoded_tb_config, "chirp_len_b")),
-        commit_at       => string(get(encoded_tb_config, "commit_at"))
+        commit_at       => string(get(encoded_tb_config, "commit_at")),
+        dechirp_dly     => string(get(encoded_tb_config, "dechirp_dly")),
+        echo_delay      => string(get(encoded_tb_config, "echo_delay"))
         );
     end function decode;
 
@@ -73,6 +79,9 @@ architecture bench of fmcw_core_tb is
     constant C_TIMEOUT          : time    := 1 us;
     constant C_DAC_VALID_PERIOD : natural := 16;
     constant C_ADC_VALID_PERIOD : natural := 16;
+    -- dechirp: tb echo shift-register. Depth must exceed any echo_delay used.
+    constant C_ECHO_DEPTH : natural := 128;
+    constant C_ECHO_DELAY : natural := integer'value(C_TB_CONFIG.echo_delay);
     -- strobe-drop: capture this many samples, then suppress i_dac_valid_0 for
     -- this many l_clk cycles (~12 DAC-strobe periods) before resuming.
     constant C_STROBE_DROP_K   : natural := 100;
@@ -141,6 +150,12 @@ architecture bench of fmcw_core_tb is
     -- strobe-drop: when '0', i_dac_valid_0 strobes are suppressed (the counter
     -- keeps running, so strobes resume in phase). Idle '1'.
     signal tb_strobe_en   : std_logic := '1';
+    -- dechirp: when '1', i_adc_data is an echo of o_dac_data and p_capture
+    -- records o_adc_data_* on o_adc_valid instead of o_dac_data_* on i_dac_valid_0.
+    type t_echo_sr is array (0 to C_ECHO_DEPTH - 1) of std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal tb_dechirp_mode : std_logic  := '0';
+    signal tb_echo_re      : t_echo_sr  := (others => (others => '0'));
+    signal tb_echo_im      : t_echo_sr  := (others => (others => '0'));
     -- Functions
     -------------------------
     -- Procedures
@@ -231,10 +246,24 @@ begin
     end process;
     i_adc_valid <= '1' when tb_adc_cnt = 0 else
         '0';
-    i_adc_data_0   <= x"1234";
-    i_adc_data_1   <= x"5678";
+    -- Normal tests: static recognisable pattern. dechirp: echo of o_dac_data,
+    -- tapped C_ECHO_DELAY samples deep (see p_echo).
+    i_adc_data_0 <= tb_echo_re(C_ECHO_DELAY - 1) when tb_dechirp_mode = '1' else
+        x"1234";
+    i_adc_data_1 <= tb_echo_im(C_ECHO_DELAY - 1) when tb_dechirp_mode = '1' else
+        x"5678";
     i_adc_data_2   <= (others => '0');
     i_adc_data_3   <= (others => '0');
+    -- dechirp echo: shift o_dac_data into the SR once per DAC strobe.
+    p_echo : process (l_clk)
+    begin
+        if rising_edge(l_clk) then
+            if i_dac_valid_0 = '1' then
+                tb_echo_re <= o_dac_data_0 & tb_echo_re(0 to C_ECHO_DEPTH - 2);
+                tb_echo_im <= o_dac_data_1 & tb_echo_im(0 to C_ECHO_DEPTH - 2);
+            end if;
+        end if;
+    end process;
     i_adc_enable_0 <= '1';
     i_adc_enable_1 <= '1';
     i_adc_enable_2 <= '1';
@@ -275,7 +304,16 @@ begin
         variable v_line    : line;
     begin
         if rising_edge(l_clk) then
-            if tb_capture_en = '1' and i_dac_valid_0 = '1' then
+            if tb_capture_en = '1' and tb_dechirp_mode = '1' then
+                -- dechirp: IF output on o_adc_data_* / o_adc_valid (2 columns)
+                if o_adc_valid = '1' then
+                    write(v_line, o_adc_data_0);
+                    write(v_line, string'(" "));
+                    write(v_line, o_adc_data_1);
+                    writeline(v_output_file, v_line);
+                    tb_capture_cnt <= tb_capture_cnt + 1;
+                end if;
+            elsif tb_capture_en = '1' and i_dac_valid_0 = '1' then
                 write(v_line, o_dac_data_0);
                 write(v_line, string'(" "));
                 write(v_line, o_dac_data_1);
@@ -833,6 +871,27 @@ begin
             "CHIRP_COUNT delta = " &
             integer'image(to_integer(unsigned(s_axi_rdata)) - v_integer) &
             ", expected " & integer'image(v_chirps));
+        elsif run("dechirp") then
+            -- Integration: NCO -> internal delay_line (DECHIRP_DLY) -> mixer ->
+            -- IF_SEL mux -> o_adc_data. p_echo feeds i_adc_data an
+            -- C_ECHO_DELAY-sample-delayed copy of o_dac_data, so the IF is a
+            -- tone at the beat bin for residual = echo_delay - dechirp_dly - 2.
+            -- Plumbing/spectral check (bit-exact numerics are mixer_dechirp_tb).
+            tb_dechirp_mode <= '1';
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            axi_write(x"24", std_logic_vector(to_unsigned(
+                integer'value(C_TB_CONFIG.dechirp_dly), 32))); -- DECHIRP_DLY
+            axi_write(x"2C", x"0000_0001");                    -- IF_SEL = 1
+            axi_write(x"04", x"0000_0000");                    -- sawtooth, NCO off
+            axi_write(x"20", x"0000_0001");                    -- commit (latches DECHIRP_DLY)
+            axi_write(x"04", std_logic_vector(to_unsigned(2 + 4, 32))); -- NCO_EN | TX_SRC
+
+            wait until rising_edge(l_clk) and o_adc_valid = '1';
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
+            tb_capture_en <= '0';
         end if;
         test_runner_cleanup(runner);
     end process main;

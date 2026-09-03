@@ -58,6 +58,24 @@ architecture rtl of mixer_dechirp is
     signal w_if_data_re_out        : std_logic_vector(C_PROD_MSB downto 0);
     signal w_if_data_im_out        : std_logic_vector(C_PROD_MSB downto 0);
     signal r_if_data_valid_out_slv : std_logic_vector(5 downto 0) := (others => '0');
+
+    -- Q15 reduction: keep product bits [2*W-2 : W-1], but saturate instead of
+    -- letting the slice wrap when the product does not fit int16 (a wrap in a
+    -- de-chirp output is broadband spurs after the FFT).
+    function q15_sat (p : std_logic_vector(C_PROD_MSB downto 0))
+        return std_logic_vector is
+        constant C_SMAX : signed(G_DATA_WIDTH - 1 downto 0) := to_signed(2 ** (G_DATA_WIDTH - 1) - 1, G_DATA_WIDTH);
+        constant C_SMIN : signed(G_DATA_WIDTH - 1 downto 0) := to_signed(-2 ** (G_DATA_WIDTH - 1), G_DATA_WIDTH);
+        variable v_shr  : signed(C_PROD_MSB - (G_DATA_WIDTH - 1) downto 0);
+    begin
+        v_shr := signed(p(C_PROD_MSB downto G_DATA_WIDTH - 1)); -- product >> (W-1), truncating
+        if v_shr > resize(C_SMAX, v_shr'length) then
+            return std_logic_vector(C_SMAX);
+        elsif v_shr < resize(C_SMIN, v_shr'length) then
+            return std_logic_vector(C_SMIN);
+        end if;
+        return std_logic_vector(resize(v_shr, G_DATA_WIDTH));
+    end function q15_sat;
 begin
     -- ==========================================================================
     -- Delay line to align Tx data with Rx data
@@ -84,8 +102,8 @@ begin
         );
     -- ==========================================================================
     -- De-chirp mixing: IF = delayed_Tx * conj(Rx).
-    -- Rx sign-extended to C_RX_WIDTH so -Rx_im is exact at the full-scale-negative code.
-    -- i_valid gates complex_mult, so it only loads on a real sample pair.
+    -- Note: Rx sign-extended to C_RX_WIDTH so -Rx_im is exact at the full-scale-negative code.
+    -- Note: i_valid gates complex_mult, so it only loads on a real sample pair. This will be ruined by enabling Tx interpol or Rx decim, which will produce invalid samples. The user must gate the valid signal accordingly.
     w_sample_valid <= w_dly_tx_data_valid_out and i_rx_data_valid;
     complex_mult_inst : entity work.complex_mult
         generic map(
@@ -111,8 +129,8 @@ begin
     begin
         if rising_edge(clk) then
             r_if_data_valid_out_slv <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high - 1 downto 0) & w_sample_valid;
-            o_if_data_re            <= w_if_data_re_out(2 * G_DATA_WIDTH - 2 downto G_DATA_WIDTH - 1);
-            o_if_data_im            <= w_if_data_im_out(2 * G_DATA_WIDTH - 2 downto G_DATA_WIDTH - 1);
+            o_if_data_re            <= q15_sat(w_if_data_re_out);
+            o_if_data_im            <= q15_sat(w_if_data_im_out);
         end if;
     end process p_msb_cutout;
     o_if_data_valid <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high);

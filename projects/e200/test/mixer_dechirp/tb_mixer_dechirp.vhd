@@ -22,17 +22,29 @@ architecture bench of mixer_dechirp_tb is
     type t_tb_cfg is record
         delay           : string;
         capture_samples : string;
+        delay2          : string; -- retune target (= delay when unused)
+        retune_at       : string; -- captured-sample count to pulse i_ctrl_delay_valid; 0 = never
+        skip_at         : string; -- captured-sample count to drop i_rx_data_valid; 0 = never
+        skip_len        : string; -- l_clk cycles to hold i_rx_data_valid low
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
     begin
         return(
         delay           => string(get(encoded_tb_config, "delay")),
-        capture_samples => string(get(encoded_tb_config, "capture_samples"))
+        capture_samples => string(get(encoded_tb_config, "capture_samples")),
+        delay2          => string(get(encoded_tb_config, "delay2")),
+        retune_at       => string(get(encoded_tb_config, "retune_at")),
+        skip_at         => string(get(encoded_tb_config, "skip_at")),
+        skip_len        => string(get(encoded_tb_config, "skip_len"))
         );
     end function decode;
 
     constant C_TB_CONFIG : t_tb_cfg := decode(G_TB_CONFIG);
+    constant C_DELAY2    : integer  := integer'value(C_TB_CONFIG.delay2);
+    constant C_RETUNE_AT : integer  := integer'value(C_TB_CONFIG.retune_at);
+    constant C_SKIP_AT   : integer  := integer'value(C_TB_CONFIG.skip_at);
+    constant C_SKIP_LEN  : integer  := integer'value(C_TB_CONFIG.skip_len);
     -- Clock
     constant CLK_PERIOD : time := 16.28 ns;
     -- Strobe-drop: capture this many valid samples, then suppress valid for
@@ -57,11 +69,12 @@ architecture bench of mixer_dechirp_tb is
     signal o_if_data_im       : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal o_if_data_valid    : std_logic;
     -- TB control
-    signal tb_stim_en     : std_logic := '0';
-    signal tb_strobe_en   : std_logic := '1';
-    signal tb_dirty_gap   : std_logic := '0'; -- drive garbage on the buses while valid='0'
-    signal tb_capture_en  : std_logic := '0';
-    signal tb_capture_cnt : natural   := 0;
+    signal tb_stim_en       : std_logic := '0';
+    signal tb_strobe_en     : std_logic := '1';
+    signal tb_dirty_gap     : std_logic := '0'; -- drive garbage on the buses while valid='0'
+    signal tb_rx_valid_mask : std_logic := '1'; -- valid-skip: gate RX valid only, buses keep flowing
+    signal tb_capture_en    : std_logic := '0';
+    signal tb_capture_cnt   : natural   := 0;
 begin
     -- ==========================================================================
     clk <= not clk after CLK_PERIOD/2;
@@ -118,9 +131,11 @@ begin
                     i_rx_data_re <= std_logic_vector(unsigned(i_rx_data_re) - 7);
                     i_rx_data_im <= not i_rx_data_im;
                 end if;
-                -- valid follows strobe_en; data holds (or churns) during the gap
+                -- valid follows strobe_en; data holds (or churns) during the gap.
+                -- valid-skip drops RX valid only (tb_rx_valid_mask) - the buses
+                -- and TX valid keep flowing.
                 i_tx_data_valid <= tb_strobe_en;
-                i_rx_data_valid <= tb_strobe_en;
+                i_rx_data_valid <= tb_strobe_en and tb_rx_valid_mask;
             else
                 i_tx_data_re    <= (others => '0');
                 i_tx_data_im    <= (others => '0');
@@ -178,6 +193,21 @@ begin
             -- Start stimulus + capture
             tb_stim_en    <= '1';
             tb_capture_en <= '1';
+            -- delay-retune: rewrite i_ctrl_delay mid-capture, one pulse, no stall.
+            if C_RETUNE_AT > 0 then
+                wait until tb_capture_cnt >= C_RETUNE_AT;
+                i_ctrl_delay       <= std_logic_vector(to_unsigned(C_DELAY2, i_ctrl_delay'length));
+                i_ctrl_delay_valid <= '1';
+                wait_clock(clk);
+                i_ctrl_delay_valid <= '0';
+            end if;
+            -- valid-skip: drop RX valid for a stretch; TX valid + buses keep going.
+            if C_SKIP_AT > 0 then
+                wait until tb_capture_cnt >= C_SKIP_AT;
+                tb_rx_valid_mask <= '0';
+                wait_clock(clk, C_SKIP_LEN);
+                tb_rx_valid_mask <= '1';
+            end if;
             -- Wait for enough captured samples
             wait until tb_capture_cnt >= integer'value(C_TB_CONFIG.capture_samples);
             tb_capture_en <= '0';
