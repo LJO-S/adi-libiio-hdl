@@ -6,7 +6,7 @@ entity fmcw_core is
     generic (
         G_DATA_WIDTH    : natural := 16;
         G_DDS_INIT_FILE : string;
-        G_MAX_DELAY     : natural := 1024
+        G_MAX_DELAY     : natural := 128
     );
     port (
         l_clk : in std_logic; -- axi_ad9361 l_clk

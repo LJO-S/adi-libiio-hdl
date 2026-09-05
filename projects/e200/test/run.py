@@ -294,33 +294,38 @@ _dc_start, _dc_slope, _dc_len = chirp_ftw(
 )
 assert _dc_len == DECHIRP_SWEEP_LEN
 
-dechirp_cfg = dict(
-    ftw_start=_dc_start,
-    ftw_slope=_dc_slope,
-    chirp_len=_dc_len,
-    triangle_en=0,
-    capture_samples=4 * DECHIRP_SWEEP_LEN,
-    ftw_start_b=0,
-    ftw_slope_b=0,
-    chirp_len_b=0,
-    commit_at=0,
-    dechirp_dly=DECHIRP_DLY,
-    echo_delay=DECHIRP_ECHO,
-)
 dechirp_checker_obj = dechirp_checker()
-testbench.test("dechirp").add_config(
-    name="sawtooth",
-    generics=dict(G_TB_CONFIG=encode(dechirp_cfg)),
-    pre_config=dechirp_checker_obj.pre_config_wrapper(),
-    post_check=dechirp_checker_obj.post_check_wrapper(
+for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
+    # triangle: chirp_len is one leg, period = 2 legs; capture more windows so
+    # the |FFT| average over one-leg windows still resolves the beat cleanly
+    # (down-leg windows peak in the mirror half; the check reads the lower half).
+    _caps_n = _caps * DECHIRP_SWEEP_LEN
+    _cfg = dict(
+        ftw_start=_dc_start,
+        ftw_slope=_dc_slope,
         chirp_len=_dc_len,
-        echo_delay=DECHIRP_ECHO,
+        triangle_en=_tri,
+        capture_samples=_caps_n,
+        ftw_start_b=0,
+        ftw_slope_b=0,
+        chirp_len_b=0,
+        commit_at=0,
         dechirp_dly=DECHIRP_DLY,
-        capture_samples=4 * DECHIRP_SWEEP_LEN,
-        fs_hz=TB_FS_HZ,
-        bw_hz=TB_BW_HZ,
-    ),
-)
+        echo_delay=DECHIRP_ECHO,
+    )
+    testbench.test("dechirp").add_config(
+        name=_name,
+        generics=dict(G_TB_CONFIG=encode(_cfg)),
+        pre_config=dechirp_checker_obj.pre_config_wrapper(),
+        post_check=dechirp_checker_obj.post_check_wrapper(
+            chirp_len=_dc_len,
+            echo_delay=DECHIRP_ECHO,
+            dechirp_dly=DECHIRP_DLY,
+            capture_samples=_caps_n,
+            fs_hz=TB_FS_HZ,
+            bw_hz=TB_BW_HZ,
+        ),
+    )
 # ============================================================
 # mixer_dechirp_tb
 # ============================================================

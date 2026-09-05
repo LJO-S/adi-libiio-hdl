@@ -528,14 +528,14 @@ begin
         if run("axi-auto") then
             info("Hello world!");
             -----------------------------
-            -- 1. READ MAGIC -> 0x464D4332 ("FMC2")
+            -- 1. READ MAGIC -> 0x464D4333 ("FMC3")
             -----------------------------
             axi_read(x"00");
             check(
-            s_axi_rdata = x"464D4332",
+            s_axi_rdata = x"464D4333",
             "Mismatch! Actual=" &
             to_hstring(s_axi_rdata) &
-            " vs Expected=0x464D4332"
+            " vs Expected=0x464D4333"
             );
 
             -----------------------------
@@ -878,15 +878,19 @@ begin
             -- tone at the beat bin for residual = echo_delay - dechirp_dly - 2.
             -- Plumbing/spectral check (bit-exact numerics are mixer_dechirp_tb).
             tb_dechirp_mode <= '1';
+            v_ctrl := 0;
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := 8; -- CTRL_TRIANGLE_EN
+            end if;
             axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
             axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
             axi_write(x"24", std_logic_vector(to_unsigned(
-                integer'value(C_TB_CONFIG.dechirp_dly), 32))); -- DECHIRP_DLY
-            axi_write(x"2C", x"0000_0001");                    -- IF_SEL = 1
-            axi_write(x"04", x"0000_0000");                    -- sawtooth, NCO off
-            axi_write(x"20", x"0000_0001");                    -- commit (latches DECHIRP_DLY)
-            axi_write(x"04", std_logic_vector(to_unsigned(2 + 4, 32))); -- NCO_EN | TX_SRC
+                integer'value(C_TB_CONFIG.dechirp_dly), 32)));            -- DECHIRP_DLY
+            axi_write(x"2C", x"0000_0001");                              -- IF_SEL = 1
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32))); -- NCO off, triangle?
+            axi_write(x"20", x"0000_0001");                             -- commit (latches DECHIRP_DLY)
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl + 2 + 4, 32))); -- NCO_EN | TX_SRC
 
             wait until rising_edge(l_clk) and o_adc_valid = '1';
             tb_capture_en <= '1';
