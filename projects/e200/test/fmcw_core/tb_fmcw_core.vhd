@@ -37,6 +37,14 @@ architecture bench of fmcw_core_tb is
         -- depth (i_adc_data = o_dac_data delayed by echo_delay samples).
         dechirp_dly     : string;
         echo_delay      : string;
+        -- dma-sync framing (I4 sync_src + IF_SEL hang): IF_SEL register value
+        -- (0 = ADC passthrough, o_adc_valid 1 l_clk behind i_adc_valid;
+        -- 1 = dechirped IF, o_adc_valid 7 l_clk behind), the ADC strobe
+        -- counter's start offset vs the DAC one, and which o_adc_valid the
+        -- cpack beat model calls the second of its 2-sample pair.
+        if_sel          : string;
+        adc_phase       : string;
+        pack_phase      : string;
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
@@ -52,7 +60,10 @@ architecture bench of fmcw_core_tb is
         chirp_len_b     => string(get(encoded_tb_config, "chirp_len_b")),
         commit_at       => string(get(encoded_tb_config, "commit_at")),
         dechirp_dly     => string(get(encoded_tb_config, "dechirp_dly")),
-        echo_delay      => string(get(encoded_tb_config, "echo_delay"))
+        echo_delay      => string(get(encoded_tb_config, "echo_delay")),
+        if_sel          => string(get(encoded_tb_config, "if_sel")),
+        adc_phase       => string(get(encoded_tb_config, "adc_phase")),
+        pack_phase      => string(get(encoded_tb_config, "pack_phase"))
         );
     end function decode;
 
@@ -72,6 +83,15 @@ architecture bench of fmcw_core_tb is
         return std_logic_vector(v_acc);
     end function f_dec_str_to_slv32;
 
+    function f_to_sl (v : natural) return std_logic is
+    begin
+        if v = 0 then
+            return '0';
+        else
+            return '1';
+        end if;
+    end function f_to_sl;
+
     constant C_TB_CONFIG : t_tb_cfg := decode(G_TB_CONFIG);
     -- Clock period
     constant CLK_PERIOD_ADI9361 : time    := 16.28 ns;
@@ -79,6 +99,14 @@ architecture bench of fmcw_core_tb is
     constant C_TIMEOUT          : time    := 1 us;
     constant C_DAC_VALID_PERIOD : natural := 16;
     constant C_ADC_VALID_PERIOD : natural := 16;
+    -- dma-sync framing: start the ADC strobe counter deliberately out of phase
+    -- with the DAC one. On hardware that offset is re-rolled at every start();
+    -- the dechirp path survives it because delay_line's o_data_valid is a HELD
+    -- LEVEL, so mixer_dechirp's w_sample_valid follows the RX strobe alone and
+    -- does not need the two strobes to coincide. Must be < C_ADC_VALID_PERIOD.
+    constant C_ADC_PHASE  : natural   := integer'value(C_TB_CONFIG.adc_phase);
+    -- Which o_adc_valid the cpack model treats as the 2nd sample of its pair.
+    constant C_PACK_PHASE : std_logic := f_to_sl(integer'value(C_TB_CONFIG.pack_phase));
     -- dechirp: tb echo shift-register. Depth must exceed any echo_delay used.
     constant C_ECHO_DEPTH : natural := 128;
     constant C_ECHO_DELAY : natural := integer'value(C_TB_CONFIG.echo_delay);
@@ -142,7 +170,7 @@ architecture bench of fmcw_core_tb is
     -- Tb
     signal tb_lclk_divider : unsigned(31 downto 0)                     := (others => '0');
     signal tb_dac_cnt      : natural range 0 to C_DAC_VALID_PERIOD - 1 := 0;
-    signal tb_adc_cnt      : natural range 0 to C_ADC_VALID_PERIOD - 1 := 0;
+    signal tb_adc_cnt      : natural range 0 to C_ADC_VALID_PERIOD - 1 := C_ADC_PHASE;
     signal tb_dac_ramp     : signed(G_DATA_WIDTH - 1 downto 0)         := (others => '0');
     -- Sample-capture handshake (p_capture <-> main)
     signal tb_capture_en  : std_logic := '0'; -- main arms, p_capture obeys
@@ -156,6 +184,16 @@ architecture bench of fmcw_core_tb is
     signal tb_dechirp_mode : std_logic  := '0';
     signal tb_echo_re      : t_echo_sr  := (others => (others => '0'));
     signal tb_echo_im      : t_echo_sr  := (others => (others => '0'));
+    -- cpack / axi_dmac beat model (see p_beat_model). util_cpack packs 2
+    -- samples into one 64-bit beat, so a beat happens on every 2nd
+    -- o_adc_valid; tb_pack_2nd marks which one that is.
+    signal tb_pack_2nd  : std_logic := C_PACK_PHASE;
+    signal tb_beat_comb : std_logic := '0';
+    signal tb_beat_reg  : std_logic := '0';
+    -- o_dma_sync window grading: main arms tb_sync_check_en, p_sync_beat_check
+    -- grades every o_dma_sync high-window it sees and counts them.
+    signal tb_sync_check_en : std_logic := '0';
+    signal tb_sync_windows  : natural   := 0;
     -- Functions
     -------------------------
     -- Procedures
@@ -290,6 +328,64 @@ begin
     end process;
     i_dac_valid_0 <= '1' when tb_dac_cnt = 0 and tb_strobe_en = '1' else
         '0';
+    -- ==========================================================================
+    -- cpack beat model + o_dma_sync window grading (I4 sync_src/IF_SEL hang).
+    --
+    -- axi_dmac with SYNC_TRANSFER_START only clears needs_sync on a beat that
+    -- is ACCEPTED WITH SYNC HIGH IN THE SAME CYCLE (data_mover.v), and
+    -- util_cpack emits one 64-bit beat per 2 samples. A one-sample-wide
+    -- o_dma_sync therefore only starts the transfer if the pack phase happens
+    -- to line up - and both the pack phase and the ADC/DAC strobe offset are
+    -- re-rolled at every start(), so a run that worked in passthrough can miss
+    -- every chirp boundary forever once IF_SEL moves o_adc_valid from 1 to 7
+    -- cycles of latency. fmcw_core fixes it by holding o_dma_sync across two
+    -- o_adc_valid strobes (+1 cycle); this models the consumer that has to see
+    -- it. Beat cycle is modelled BOTH ways - on the 2nd valid itself and one
+    -- l_clk later - because o_dma_sync must cover the accepting cycle whichever
+    -- of the two data_mover actually samples on.
+    p_beat_model : process (l_clk)
+    begin
+        if rising_edge(l_clk) then
+            if o_adc_valid = '1' then
+                tb_pack_2nd <= not tb_pack_2nd;
+            end if;
+            tb_beat_reg <= tb_beat_comb;
+        end if;
+    end process;
+    tb_beat_comb <= o_adc_valid and tb_pack_2nd;
+
+    p_sync_beat_check : process (l_clk)
+        variable v_prev     : std_logic := '0';
+        variable v_hit_comb : boolean   := false;
+        variable v_hit_reg  : boolean   := false;
+    begin
+        if rising_edge(l_clk) then
+            if tb_sync_check_en = '0' then
+                v_hit_comb := false;
+                v_hit_reg  := false;
+            elsif o_dma_sync = '1' then
+                if v_prev = '0' then
+                    -- rising edge: a fresh window
+                    v_hit_comb := false;
+                    v_hit_reg  := false;
+                end if;
+                v_hit_comb := v_hit_comb or (tb_beat_comb = '1');
+                v_hit_reg  := v_hit_reg or (tb_beat_reg = '1');
+            elsif v_prev = '1' then
+                -- falling edge: grade the window that just closed
+                tb_sync_windows <= tb_sync_windows + 1;
+                check(v_hit_comb,
+                "o_dma_sync window " & integer'image(tb_sync_windows) &
+                " overlapped no cpack beat (same-cycle model): the DMA would " &
+                "never clear needs_sync");
+                check(v_hit_reg,
+                "o_dma_sync window " & integer'image(tb_sync_windows) &
+                " overlapped no cpack beat (registered model): the DMA would " &
+                "never clear needs_sync");
+            end if;
+            v_prev := o_dma_sync;
+        end if;
+    end process;
     -- ==========================================================================
     -- Sample capture
     -- Runs independently of main so AXI transactions can proceed while the
@@ -847,6 +943,13 @@ begin
             axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
             axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            -- IF_SEL from the config: 0 keeps o_adc_valid one l_clk behind
+            -- i_adc_valid, 1 routes it through mixer_dechirp (7 l_clk). The
+            -- captured data column is o_dac_data either way, so the NCO
+            -- bit-exact check and CHIRP_COUNT are unaffected - only the
+            -- o_dma_sync / beat timing changes, which is the point.
+            axi_write(x"2C", std_logic_vector(to_unsigned(
+                integer'value(C_TB_CONFIG.if_sel), 32)));                    -- IF_SEL
             axi_write(x"04", x"0000_0000");                                  -- sawtooth, NCO off
             axi_write(x"20", x"0000_0001");                                 -- commit
             axi_write(x"04", std_logic_vector(to_unsigned(2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
@@ -855,12 +958,21 @@ begin
             axi_read(x"1C");
             v_integer := to_integer(unsigned(s_axi_rdata));                 -- CHIRP_COUNT baseline (NCO frozen -> 0)
 
-            tb_strobe_en <= '1';
+            tb_sync_check_en <= '1';
+            tb_strobe_en     <= '1';
             wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
             tb_capture_en <= '1';
             wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
             tb_capture_en <= '0';
             tb_strobe_en  <= '0';                                          -- freeze the NCO again
+
+            -- i_adc_valid free-runs regardless of tb_strobe_en, so the last
+            -- o_dma_sync window still closes on its own; give it room before
+            -- disarming the grader, then prove the grader actually ran.
+            wait_clock(l_clk, 4 * C_ADC_VALID_PERIOD);
+            tb_sync_check_en <= '0';
+            check(tb_sync_windows > 0,
+            "o_dma_sync produced no gradeable window - the cpack beat check never ran");
 
             wait_clock(l_clk, 20);
             axi_read(x"1C");

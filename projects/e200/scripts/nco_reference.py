@@ -375,6 +375,13 @@ class nco_checker:
         marker per sawtooth period, uniformly spaced by chirp_len, with the
         first marker inside the first period. The absolute phase offset is
         printed; if a_expect_offset is given it is also pinned.
+
+        fmcw_core STRETCHES o_dma_sync (the pending new_period flag is held
+        until 2 o_adc_valid strobes have passed, so the sync overlaps a full
+        cpack 2-sample beat whatever the pack phase), so one period shows up
+        here as a RUN of consecutive '1' lines, not a single one. The framing
+        check therefore runs on the run STARTS (rising edges), not on every
+        '1'.
         """
 
         def post_check(output_path: str) -> bool:
@@ -390,25 +397,36 @@ class nco_checker:
                 for line in f:
                     parts = line.split()
                     sync.append(parts[2] if len(parts) > 2 else "")
-            ones = [i for i, s in enumerate(sync) if s == "1"]
-            print(f"o_dma_sync markers ({len(ones)}): {ones}")
+            # Collapse each run of consecutive '1' lines to its first index.
+            # Line 0 counts as a run start: the capture is armed on the chirp
+            # boundary itself, so there is no earlier run it could belong to.
+            runs = []  # (start_index, run_length)
+            for i, s in enumerate(sync):
+                if s != "1":
+                    continue
+                if runs and i == runs[-1][0] + runs[-1][1]:
+                    runs[-1] = (runs[-1][0], runs[-1][1] + 1)
+                else:
+                    runs.append((i, 1))
+            starts = [start for start, _ in runs]
+            print(f"o_dma_sync runs ({len(runs)}) (start, len): {runs}")
 
             framing_ok = True
-            if not ones:
+            if not starts:
                 print("o_dma_sync never asserted")
                 framing_ok = False
             else:
-                expected = list(range(ones[0], n, period))
-                print(f"  period={period} n={n} first={ones[0]} expected={expected}")
-                if ones[0] >= period:
-                    print(f"leading o_dma_sync marker missing (first at {ones[0]})")
+                expected = list(range(starts[0], n, period))
+                print(f"  period={period} n={n} first={starts[0]} expected={expected}")
+                if starts[0] >= period:
+                    print(f"leading o_dma_sync marker missing (first at {starts[0]})")
                     framing_ok = False
-                if ones != expected:
-                    print(f"o_dma_sync framing drift: {ones} != {expected}")
+                if starts != expected:
+                    print(f"o_dma_sync framing drift: {starts} != {expected}")
                     framing_ok = False
-                if a_expect_offset is not None and ones[0] != a_expect_offset:
+                if a_expect_offset is not None and starts[0] != a_expect_offset:
                     print(
-                        f"o_dma_sync phase offset {ones[0]} != expected "
+                        f"o_dma_sync phase offset {starts[0]} != expected "
                         f"{a_expect_offset}"
                     )
                     framing_ok = False

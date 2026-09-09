@@ -137,11 +137,15 @@ architecture rtl of fmcw_core is
     signal w_chirp_gen_data_out_im         : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal w_chirp_gen_data_out_valid      : std_logic;
     signal w_chirp_gen_data_out_new_period : std_logic;
+    signal r_chirp_gen_data_out_new_period : std_logic := '0';
     signal w_chirp_gen_cfg_ready_out       : std_logic;
 
     signal w_dechirped_if_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal w_dechirped_if_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal w_dechirped_if_data_valid_out : std_logic                                   := '0';
+
+    signal r_adc_valid         : std_logic            := '0';
+    signal r_adc_valid_counter : unsigned(1 downto 0) := (others => '0'); -- count ADC valids for DMA sync
     -------------
     -- Attributes
     -------------
@@ -193,6 +197,7 @@ begin
     s_axi_awready <= r_awready_wready;
     s_axi_wready  <= r_awready_wready;
     s_axi_bvalid  <= r_bvalid;
+    o_adc_valid   <= r_adc_valid;
     -- ==========================================================================
     p_axi_read : process (s_axi_aclk, s_axi_aresetn)
     begin
@@ -371,7 +376,7 @@ begin
             -- Pipe input to output
             -- ---------------------------------------
             -- ADC
-            o_adc_valid    <= i_adc_valid;
+            r_adc_valid    <= i_adc_valid;
             o_adc_data_0   <= i_adc_data_0;
             o_adc_data_1   <= i_adc_data_1;
             o_adc_data_2   <= i_adc_data_2;
@@ -400,7 +405,7 @@ begin
                 -- De-chirped IF on ADC output
                 o_adc_data_0 <= w_dechirped_if_data_re_out;
                 o_adc_data_1 <= w_dechirped_if_data_im_out;
-                o_adc_valid  <= w_dechirped_if_data_valid_out;
+                r_adc_valid  <= w_dechirped_if_data_valid_out;
             end if;
 
             -- ---------------------------------------
@@ -446,11 +451,28 @@ begin
             -- TDD Mux
             -- ---------------------------------------
             if (r_sync_src = '1') then
-                o_dma_sync <= w_chirp_gen_data_out_new_period;
+                o_dma_sync <= w_chirp_gen_data_out_new_period or r_chirp_gen_data_out_new_period;
             end if;
 
         end if;
     end process p_main_lclk;
+    -- ==========================================================================
+    -- DMA sync latched until two output valids have passed so it overlaps one cpack pair
+    p_dma_sync_latch : process (l_clk)
+    begin
+        if rising_edge(l_clk) then
+            -- Latch new period signal for DMA sync
+            r_chirp_gen_data_out_new_period <= w_chirp_gen_data_out_new_period or r_chirp_gen_data_out_new_period;
+            -- Count ADC valids
+            if (r_adc_valid = '1') and (r_chirp_gen_data_out_new_period = '1') then
+                r_adc_valid_counter <= r_adc_valid_counter + 1;
+                if (r_adc_valid_counter >= 1) then
+                    r_adc_valid_counter             <= (others => '0');
+                    r_chirp_gen_data_out_new_period <= '0';
+                end if;
+            end if;
+        end if;
+    end process p_dma_sync_latch;
     -- ==========================================================================
     chirp_generator_inst : entity work.chirp_generator
         generic map(

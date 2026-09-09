@@ -162,13 +162,16 @@ _base_ftw_start, _base_ftw_slope, _base_sweep_len = chirp_ftw(
     TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
 )
 
-# decode() in the tb reads the set-B / commit_at / dechirp keys at elaboration
-# time for every config, but only commit-atomicity / dechirp use them. Everything
-# else gets these harmless placeholders (echo_delay must be >= 1: it is a
-# delay-line index in the tb).
+# decode() in the tb reads the set-B / commit_at / dechirp / dma-sync keys at
+# elaboration time for every config, but only commit-atomicity / dechirp /
+# period-framing use them. Everything else gets these harmless placeholders
+# (echo_delay must be >= 1: it is a delay-line index in the tb).
+# if_sel/adc_phase/pack_phase default to today's behaviour: ADC passthrough,
+# ADC and DAC strobes in phase, cpack pair phase as it falls out of reset.
 COMMIT_KEYS_UNUSED = dict(
     ftw_start_b=0, ftw_slope_b=0, chirp_len_b=0, commit_at=0,
     dechirp_dly=0, echo_delay=1,
+    if_sel=0, adc_phase=0, pack_phase=0,
 )
 
 BASE_CONFIG = dict(
@@ -244,6 +247,9 @@ commit_cfg = dict(
     commit_at=CA_COMMIT_AT,
     dechirp_dly=0,
     echo_delay=1,
+    if_sel=0,
+    adc_phase=0,
+    pack_phase=0,
 )
 testbench.test("commit-atomicity").add_config(
     name="sawtooth",
@@ -266,19 +272,39 @@ testbench.test("commit-atomicity").add_config(
     ),
 )
 
-# period-framing (guide check 2): sawtooth NCO run (BASE_CONFIG) with
-# CTRL_SYNC_SRC set so o_dma_sync carries chirp_generator's new_period marker.
-# The tb logs it as output_data.txt's 3rd column and reads CHIRP_COUNT (0x1C,
-# gray-synced) with the NCO frozen at both ends. post_check checks the NCO
-# samples bit-exact and one uniformly-spaced o_dma_sync marker per period.
-testbench.test("period-framing").add_config(
-    name="sawtooth",
-    generics=dict(G_TB_CONFIG=encode(BASE_CONFIG)),
-    pre_config=nco_checker_obj.pre_config_wrapper(),
-    post_check=nco_checker_obj.framing_post_check_wrapper(
-        a_cfg=BASE_CONFIG, a_fs_hz=TB_FS_HZ, a_expect_offset=0
-    ),
-)
+# period-framing (guide check 2 + the I4 sync_src/IF_SEL hang): sawtooth NCO
+# run (BASE_CONFIG) with CTRL_SYNC_SRC set so o_dma_sync carries
+# chirp_generator's new_period marker. The tb logs it as output_data.txt's 3rd
+# column and reads CHIRP_COUNT (0x1C, gray-synced) with the NCO frozen at both
+# ends. post_check checks the NCO samples bit-exact and one uniformly-spaced
+# o_dma_sync RUN per period (fmcw_core stretches the sync across a cpack pair).
+#
+# The four configs are the cross of the two things that are re-rolled at every
+# start() on hardware and together caused the hang:
+#   if_sel     - o_adc_valid latency, 1 l_clk (passthrough) vs 7 (dechirped IF)
+#   pack_phase - which o_adc_valid util_cpack calls the 2nd of its 2-sample
+#                pair, i.e. which cycle actually carries a beat
+# The ADC strobe counter is additionally de-phased from the DAC one by
+# FRAMING_ADC_PHASE in all four, so no config can pass by strobe alignment.
+# The stretched o_dma_sync must overlap a beat in every one of them.
+FRAMING_ADC_PHASE = 5  # < C_ADC_VALID_PERIOD (16) in the tb
+
+for _if_sel in (0, 1):
+    for _pack_phase in (0, 1):
+        _fr_cfg = dict(
+            BASE_CONFIG,
+            if_sel=_if_sel,
+            adc_phase=FRAMING_ADC_PHASE,
+            pack_phase=_pack_phase,
+        )
+        testbench.test("period-framing").add_config(
+            name=f"sawtooth-ifsel{_if_sel}-pack{_pack_phase}",
+            generics=dict(G_TB_CONFIG=encode(_fr_cfg)),
+            pre_config=nco_checker_obj.pre_config_wrapper(),
+            post_check=nco_checker_obj.framing_post_check_wrapper(
+                a_cfg=_fr_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=0
+            ),
+        )
 
 # dechirp (integration): NCO -> internal delay_line -> mixer -> IF_SEL mux ->
 # o_adc_data. The tb feeds i_adc_data a DECHIRP_ECHO-sample-delayed copy of
@@ -312,6 +338,12 @@ for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
         commit_at=0,
         dechirp_dly=DECHIRP_DLY,
         echo_delay=DECHIRP_ECHO,
+        # Placeholders: the dechirp test writes IF_SEL=1 itself (it has no
+        # meaning with IF_SEL=0) and never reads these keys. Only
+        # period-framing drives IF_SEL / the strobe phases from the config.
+        if_sel=0,
+        adc_phase=0,
+        pack_phase=0,
     )
     testbench.test("dechirp").add_config(
         name=_name,
