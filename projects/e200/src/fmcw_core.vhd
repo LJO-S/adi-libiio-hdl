@@ -526,4 +526,36 @@ begin
             o_if_data_valid => w_dechirped_if_data_valid_out
         );
     -- ==========================================================================
+    -- Decimate IF output
+    halfband_decimate_re_inst : entity work.halfband_decimate
+        generic map(
+            G_DATA_WIDTH       => G_DATA_WIDTH,
+            G_COEFF_WIDTH      => G_COEFF_WIDTH,
+            G_MULTIRATE_FACTOR => G_MULTIRATE_FACTOR,
+            G_INIT_FILE        => G_INIT_FILE
+        )
+        port map
+        (
+            clk     => clk,
+            i_data  => w_dechirped_if_data_re_out,
+            i_valid => w_dechirped_if_data_valid_out,
+            o_data  => w_decimated_if_data_re_out,
+            o_valid => w_decimated_if_data_valid_out
+        );
+    halfband_decimate_im_inst : entity work.halfband_decimate
+        generic map(
+            G_DATA_WIDTH       => G_DATA_WIDTH,
+            G_COEFF_WIDTH      => G_COEFF_WIDTH,
+            G_MULTIRATE_FACTOR => G_MULTIRATE_FACTOR,
+            G_INIT_FILE        => G_INIT_FILE
+        )
+        port map
+        (
+            clk     => clk,
+            i_data  => w_dechirped_if_data_im_out,
+            i_valid => w_dechirped_if_data_valid_out,
+            o_data  => w_decimated_if_data_im_out,
+            o_valid => open
+        );
+    -- ==========================================================================
 end architecture;

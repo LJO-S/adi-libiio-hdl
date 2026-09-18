@@ -1,0 +1,1 @@
+These halfband files and coefficients are generated from https://github.com/LJO-S/fpga-filters (commit SHA 1eacfe1dda861fdb9a23c4d87d6121122a2f4494)
