@@ -30,6 +30,7 @@ entity chirp_generator is
         o_data_re         : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_data_im         : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_data_valid      : out std_logic;
+        o_data_new_leg    : out std_logic;
         o_data_new_period : out std_logic
     );
 end entity chirp_generator;
@@ -126,6 +127,7 @@ begin
             o_data_i        => o_data_re,
             o_data_q        => o_data_im,
             o_valid         => o_data_valid,
+            o_new_leg       => o_data_new_leg,
             o_new_period    => o_data_new_period
         );
     -- ==========================================================================

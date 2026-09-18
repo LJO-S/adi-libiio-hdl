@@ -28,6 +28,7 @@ entity mixer_dechirp is
         -- Tx
         i_tx_data_re    : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         i_tx_data_im    : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_tx_data_tag   : in std_logic_vector(1 downto 0);
         i_tx_data_valid : in std_logic;
         -- Rx
         i_rx_data_re    : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
@@ -38,6 +39,7 @@ entity mixer_dechirp is
         -----------------
         o_if_data_re    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_if_data_im    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_if_data_tag   : out std_logic_vector(1 downto 0);
         o_if_data_valid : out std_logic
     );
 end entity mixer_dechirp;
@@ -53,11 +55,14 @@ architecture rtl of mixer_dechirp is
     -- Signals
     signal w_dly_tx_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal w_dly_tx_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_dly_tx_data_tag_out   : std_logic_vector(1 downto 0);
     signal w_dly_tx_data_valid_out : std_logic;
     signal w_sample_valid          : std_logic;
     signal w_if_data_re_out        : std_logic_vector(C_PROD_MSB downto 0);
     signal w_if_data_im_out        : std_logic_vector(C_PROD_MSB downto 0);
     signal r_if_data_valid_out_slv : std_logic_vector(5 downto 0) := (others => '0');
+    type t_delay_line_tag is array (0 to 5) of std_logic_vector(1 downto 0);
+    signal r_if_data_tag_out_array : t_delay_line_tag := (others => (others => '0'));
 
     -- Q15 reduction: keep product bits [2*W-2 : W-1], but saturate instead of
     -- letting the slice wrap when the product does not fit int16 (a wrap in a
@@ -94,10 +99,12 @@ begin
             -- Input
             i_data_re    => i_tx_data_re,
             i_data_im    => i_tx_data_im,
+            i_data_tag   => i_tx_data_tag,
             i_data_valid => i_tx_data_valid,
             -- Output
             o_data_re    => w_dly_tx_data_re_out,
             o_data_im    => w_dly_tx_data_im_out,
+            o_data_tag   => w_dly_tx_data_tag_out,
             o_data_valid => w_dly_tx_data_valid_out
         );
     -- ==========================================================================
@@ -129,10 +136,12 @@ begin
     begin
         if rising_edge(clk) then
             r_if_data_valid_out_slv <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high - 1 downto 0) & w_sample_valid;
+            r_if_data_tag_out_array <= w_dly_tx_data_tag_out & r_if_data_tag_out_array(0 to r_if_data_tag_out_array'high - 1);
             o_if_data_re            <= q15_sat(w_if_data_re_out);
             o_if_data_im            <= q15_sat(w_if_data_im_out);
         end if;
     end process p_msb_cutout;
     o_if_data_valid <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high);
+    o_if_data_tag   <= r_if_data_tag_out_array(r_if_data_tag_out_array'high);
     -- ==========================================================================
 end architecture;

@@ -89,7 +89,7 @@ end entity fmcw_core;
 
 architecture rtl of fmcw_core is
     -- Constants
-    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4333"; -- ascii FMC(verno) 
+    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4334"; -- ascii FMC(verno) 
     -------------
     -- Types
     -------------
@@ -110,7 +110,7 @@ architecture rtl of fmcw_core is
     signal r_ftw_slope               : std_logic_vector(31 downto 0) := (others => '0');
     signal r_sweep_len               : std_logic_vector(31 downto 0) := (others => '0');
     signal r_dechirp_dly             : std_logic_vector(31 downto 0) := (others => '0');
-    signal r_decim_sel               : std_logic_vector(31 downto 0) := (others => '0');
+    signal r_decim_sel_slv           : std_logic_vector(31 downto 0) := (others => '0');
     signal r_if_sel_slv              : std_logic_vector(31 downto 0) := (others => '0');
     signal r_commit_a                : std_logic                     := '0';
     signal r_chirp_counter           : unsigned(31 downto 0)         := (others => '0');
@@ -126,8 +126,12 @@ architecture rtl of fmcw_core is
     signal r_sync_src_meta, r_sync_src       : std_logic := '0';
     signal r_commit_meta, r_commit_b         : std_logic := '0';
     signal r_dac_en0_meta, r_dac_en0_sync    : std_logic := '0'; -- i_dac_enable_0 into s_axi_aclk (STATUS 0x34)
-    signal r_if_sel_meta                     : std_logic := '0';
-    signal r_if_sel                          : std_logic := '0';
+    signal r_if_sel_meta, r_if_sel           : std_logic := '0';
+    signal r_decim_sel_meta, r_decim_sel     : std_logic := '0';
+
+    signal r_fabric_adc_data_0 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_fabric_adc_data_1 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_fabric_adc_valid  : std_logic                                   := '0';
 
     signal r_commit_b_d1 : std_logic := '0';
     signal w_commit_re   : std_logic := '0';
@@ -137,15 +141,22 @@ architecture rtl of fmcw_core is
     signal w_chirp_gen_data_out_im         : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal w_chirp_gen_data_out_valid      : std_logic;
     signal w_chirp_gen_data_out_new_period : std_logic;
-    signal r_chirp_gen_data_out_new_period : std_logic := '0';
+    signal w_chirp_gen_data_out_new_leg    : std_logic;
+    signal r_final_data_out_new_period     : std_logic := '0';
+    signal w_chirp_gen_data_out_tag        : std_logic_vector(1 downto 0);
     signal w_chirp_gen_cfg_ready_out       : std_logic;
 
     signal w_dechirped_if_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal w_dechirped_if_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal w_dechirped_if_data_valid_out : std_logic                                   := '0';
+    signal w_dechirped_if_data_tag_out   : std_logic_vector(1 downto 0)                := (others => '0');
 
-    signal r_adc_valid         : std_logic            := '0';
-    signal r_adc_valid_counter : unsigned(1 downto 0) := (others => '0'); -- count ADC valids for DMA sync
+    signal w_decimated_if_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal w_decimated_if_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal w_decimated_if_data_valid_out : std_logic                                   := '0';
+    signal w_decimated_if_data_tag_out   : std_logic_vector(1 downto 0)                := (others => '0');
+    signal r_adc_valid                   : std_logic                                   := '0';
+    signal r_adc_valid_counter           : unsigned(1 downto 0)                        := (others => '0'); -- count ADC valids for DMA sync
     -------------
     -- Attributes
     -------------
@@ -161,6 +172,7 @@ architecture rtl of fmcw_core is
     attribute ASYNC_REG of r_chirp_counter_gray_meta, r_chirp_counter_gray_b : signal is "TRUE";
     attribute ASYNC_REG of r_valid_counter_gray_meta, r_valid_counter_gray_b : signal is "TRUE";
     attribute ASYNC_REG of r_if_sel_meta, r_if_sel                           : signal is "TRUE";
+    attribute ASYNC_REG of r_decim_sel_meta, r_decim_sel                     : signal is "TRUE";
     -- -------------
     -- Functions
     -- -------------
@@ -245,7 +257,7 @@ begin
                         s_axi_rdata <= std_logic_vector(r_dechirp_dly);
                     when x"28" =>
                         -- DECIM_SEL
-                        s_axi_rdata <= std_logic_vector(r_decim_sel);
+                        s_axi_rdata <= std_logic_vector(r_decim_sel_slv);
                     when x"2C" =>
                         -- IF_SEL
                         s_axi_rdata <= std_logic_vector(r_if_sel_slv);
@@ -305,7 +317,7 @@ begin
                     when x"24" =>
                         r_dechirp_dly <= s_axi_wdata;
                     when x"28" =>
-                        r_decim_sel <= s_axi_wdata;
+                        r_decim_sel_slv <= s_axi_wdata;
                     when x"2C" =>
                         r_if_sel_slv <= s_axi_wdata;
                     when others =>
@@ -349,6 +361,9 @@ begin
             -- IF SEL
             r_if_sel_meta <= r_if_sel_slv(0);
             r_if_sel      <= r_if_sel_meta;
+            -- DECIM SEL
+            r_decim_sel_meta <= r_decim_sel_slv(0);
+            r_decim_sel      <= r_decim_sel_meta;
         end if;
     end process p_cdc_a;
     -- ==========================================================================
@@ -373,7 +388,7 @@ begin
     begin
         if rising_edge(l_clk) then
             -- ---------------------------------------
-            -- Pipe input to output
+            -- Default
             -- ---------------------------------------
             -- ADC
             r_adc_valid    <= i_adc_valid;
@@ -390,6 +405,10 @@ begin
             o_dac_data_1 <= i_dac_data_1;
             -- TDD
             o_dma_sync <= i_tdd_sync;
+            -- Fabric ADC
+            r_fabric_adc_data_0 <= w_dechirped_if_data_re_out;
+            r_fabric_adc_data_1 <= w_dechirped_if_data_im_out;
+            r_fabric_adc_valid  <= w_dechirped_if_data_valid_out;
 
             -- ---------------------------------------
             -- Mux ADC data
@@ -403,9 +422,9 @@ begin
                 o_adc_data_1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data_1'range));
             elsif (r_if_sel = '1') then
                 -- De-chirped IF on ADC output
-                o_adc_data_0 <= w_dechirped_if_data_re_out;
-                o_adc_data_1 <= w_dechirped_if_data_im_out;
-                r_adc_valid  <= w_dechirped_if_data_valid_out;
+                o_adc_data_0 <= r_fabric_adc_data_0;
+                o_adc_data_1 <= r_fabric_adc_data_1;
+                r_adc_valid  <= r_fabric_adc_valid;
             end if;
 
             -- ---------------------------------------
@@ -451,9 +470,18 @@ begin
             -- TDD Mux
             -- ---------------------------------------
             if (r_sync_src = '1') then
-                o_dma_sync <= w_chirp_gen_data_out_new_period or r_chirp_gen_data_out_new_period;
+                o_dma_sync <= w_chirp_gen_data_out_new_period or r_final_data_out_new_period;
             end if;
 
+            -- ---------------------------------------
+            -- Decimation select
+            -- ---------------------------------------
+            if (r_decim_sel = '1') then
+                XXX
+                r_fabric_adc_data_0 <= w_decimated_if_data_re_out;
+                r_fabric_adc_data_1 <= w_decimated_if_data_im_out;
+                r_fabric_adc_valid  <= w_decimated_if_data_valid_out;
+            end if;
         end if;
     end process p_main_lclk;
     -- ==========================================================================
@@ -462,13 +490,17 @@ begin
     begin
         if rising_edge(l_clk) then
             -- Latch new period signal for DMA sync
-            r_chirp_gen_data_out_new_period <= w_chirp_gen_data_out_new_period or r_chirp_gen_data_out_new_period;
+            if (r_if_sel = '1') then
+                r_final_data_out_new_period <= w_chirp_gen_data_out_new_period or r_final_data_out_new_period;
+            else
+                r_final_data_out_new_period <= w_chirp_gen_data_out_new_period or r_final_data_out_new_period;
+            end if;
             -- Count ADC valids
-            if (r_adc_valid = '1') and (r_chirp_gen_data_out_new_period = '1') then
+            if (r_adc_valid = '1') and (r_final_data_out_new_period = '1') then
                 r_adc_valid_counter <= r_adc_valid_counter + 1;
                 if (r_adc_valid_counter >= 1) then
-                    r_adc_valid_counter             <= (others => '0');
-                    r_chirp_gen_data_out_new_period <= '0';
+                    r_adc_valid_counter         <= (others => '0');
+                    r_final_data_out_new_period <= '0';
                 end if;
             end if;
         end if;
@@ -496,7 +528,12 @@ begin
             o_data_re         => w_chirp_gen_data_out_re,
             o_data_im         => w_chirp_gen_data_out_im,
             o_data_valid      => w_chirp_gen_data_out_valid,
+            o_data_new_leg    => w_chirp_gen_data_out_new_leg,
             o_data_new_period => w_chirp_gen_data_out_new_period
+        );
+    w_chirp_gen_data_out_tag <= (
+        0 => w_chirp_gen_data_out_new_leg,
+        1 => w_chirp_gen_data_out_new_period
         );
     -- ==========================================================================
     -- Mixer de-chirp
@@ -515,6 +552,7 @@ begin
             -- Tx
             i_tx_data_re    => w_chirp_gen_data_out_re,
             i_tx_data_im    => w_chirp_gen_data_out_im,
+            i_tx_data_tag   => w_chirp_gen_data_out_tag,
             i_tx_data_valid => w_chirp_gen_data_out_valid,
             -- Rx
             i_rx_data_re    => i_adc_data_0,
@@ -523,37 +561,44 @@ begin
             -- Intermediate Frequency (IF) output
             o_if_data_re    => w_dechirped_if_data_re_out,
             o_if_data_im    => w_dechirped_if_data_im_out,
+            o_if_data_tag   => w_dechirped_if_data_tag_out,
             o_if_data_valid => w_dechirped_if_data_valid_out
         );
     -- ==========================================================================
-    -- Decimate IF output
+    -- Decimate IF output by /8
     halfband_decimate_re_inst : entity work.halfband_decimate
         generic map(
-            G_DATA_WIDTH       => G_DATA_WIDTH,
-            G_COEFF_WIDTH      => G_COEFF_WIDTH,
-            G_MULTIRATE_FACTOR => G_MULTIRATE_FACTOR,
-            G_INIT_FILE        => G_INIT_FILE
+            G_DATA_WIDTH  => G_DATA_WIDTH,
+            G_COEFF_WIDTH => 16,
+            G_INIT_FILE   => G_INIT_FILE
         )
         port map
         (
-            clk     => clk,
+            clk => l_clk,
+            -- Input
+            i_tag   => w_dechirped_if_data_tag_out,
             i_data  => w_dechirped_if_data_re_out,
             i_valid => w_dechirped_if_data_valid_out,
+            -- Output
+            o_tag   => w_decimated_if_data_tag_out,
             o_data  => w_decimated_if_data_re_out,
             o_valid => w_decimated_if_data_valid_out
         );
     halfband_decimate_im_inst : entity work.halfband_decimate
         generic map(
-            G_DATA_WIDTH       => G_DATA_WIDTH,
-            G_COEFF_WIDTH      => G_COEFF_WIDTH,
-            G_MULTIRATE_FACTOR => G_MULTIRATE_FACTOR,
-            G_INIT_FILE        => G_INIT_FILE
+            G_DATA_WIDTH  => G_DATA_WIDTH,
+            G_COEFF_WIDTH => 16,
+            G_INIT_FILE   => G_INIT_FILE
         )
         port map
         (
-            clk     => clk,
+            clk => l_clk,
+            -- Input
+            i_tag   => w_dechirped_if_data_tag_out,
             i_data  => w_dechirped_if_data_im_out,
             i_valid => w_dechirped_if_data_valid_out,
+            -- Output
+            o_tag   => open,
             o_data  => w_decimated_if_data_im_out,
             o_valid => open
         );

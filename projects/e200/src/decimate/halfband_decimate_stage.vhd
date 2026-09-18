@@ -16,9 +16,11 @@ entity halfband_decimate_stage is
     port (
         clk : in std_logic;
         -- Input
+        i_tag   : in std_logic_vector(1 downto 0);
         i_data  : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         i_valid : in std_logic;
         -- Output
+        o_tag   : out std_logic_vector(1 downto 0);
         o_data  : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_valid : out std_logic
     );
@@ -68,30 +70,44 @@ architecture rtl of halfband_decimate_stage is
     signal r_delay_line_upper                       : t_array_slv(0 to G_NUM_TAPS_UPPER - 1)(G_DATA_WIDTH + G_COEFF_WIDTH + C_BIT_GROWTH - 1 downto 0) := (others => (others => '0'));
     signal r_delay_line_lower                       : t_array_slv(0 to G_NUM_TAPS_LOWER)(G_DATA_WIDTH - 1 downto 0)                                    := (others => (others => '0'));
     signal r_dlyline_valid                          : std_logic                                                                                        := '0';
+    signal r_dlyline_tag                            : std_logic_vector(1 downto 0)                                                                     := (others => '0');
     signal r_acc_upper                              : std_logic_vector(G_DATA_WIDTH + G_COEFF_WIDTH + C_BIT_GROWTH - 1 downto 0)                       := (others => '0');
     signal r_acc_lower                              : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
     signal r_acc_shifted                            : signed(G_DATA_WIDTH + C_BIT_GROWTH downto 0)                                                     := (others => '0');
     signal r_postproc_valid                         : std_logic                                                                                        := '0';
     signal r_postproc_valid_d1, r_postproc_valid_d2 : std_logic                                                                                        := '0';
     signal r_acc_clip                               : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
+    signal r_tag                                    : std_logic_vector(1 downto 0)                                                                     := (others => '0');
+    signal r_tag_pending                            : std_logic_vector(1 downto 0)                                                                     := (others => '0');
+    signal r_postproc_tag                           : std_logic_vector(1 downto 0)                                                                     := (others => '0');
+    signal r_postproc_tag_d1, r_postproc_tag_d2     : std_logic_vector(1 downto 0)                                                                     := (others => '0');
 begin
     -- ================================================================
     -- Combinatorial r_data_lower_d2
     o_data  <= r_acc_clip;
     o_valid <= r_postproc_valid_d2;
+    o_tag   <= r_postproc_tag_d2;
     -- ================================================================
     p_register_input : process (clk)
     begin
         if rising_edge(clk) then
             r_valid <= '0';
             if (i_valid = '1') then
-                r_sel <= not(r_sel);
-                -- Valid is high every other sample to implement decimation by 2
-                if (r_sel = '1') then
-                    r_data_upper <= i_data;
-                    r_valid      <= '1';
+                if (i_tag(0) = '1') then
+                    -- restart: this sample is vetoed, next one is forced onto "upper"
+                    r_sel         <= '1';
+                    r_data_lower  <= i_data;
+                    r_tag_pending <= i_tag;
                 else
-                    r_data_lower <= i_data;
+                    r_sel <= not(r_sel);
+                    if (r_sel = '1') then
+                        r_data_upper  <= i_data;
+                        r_valid       <= '1';
+                        r_tag         <= r_tag_pending;
+                        r_tag_pending <= (others => '0');
+                    else
+                        r_data_lower <= i_data;
+                    end if;
                 end if;
             end if;
         end if;
@@ -123,6 +139,7 @@ begin
                 r_delay_line_lower <= r_data_lower & r_delay_line_lower(r_delay_line_lower'low to r_delay_line_lower'high - 1);
             end if;
             r_dlyline_valid <= r_valid;
+            r_dlyline_tag   <= r_tag;
         end if;
     end process p_mac_and_delay_line_upper;
     -- ================================================================
@@ -136,6 +153,7 @@ begin
             r_acc_upper      <= r_delay_line_upper(r_delay_line_upper'high);
             r_acc_lower      <= r_delay_line_lower(r_delay_line_lower'high);
             r_postproc_valid <= r_dlyline_valid;
+            r_postproc_tag   <= r_dlyline_tag;
             ------------------
             -- PIPE 1
             -- Add & Scale
@@ -146,6 +164,7 @@ begin
                 r_acc_shifted'length
                 );
             r_postproc_valid_d1 <= r_postproc_valid;
+            r_postproc_tag_d1   <= r_postproc_tag;
             ------------------
             -- PIPE 2
             -- Clip
@@ -158,6 +177,7 @@ begin
                 r_acc_clip <= std_logic_vector(resize(r_acc_shifted, G_DATA_WIDTH));
             end if;
             r_postproc_valid_d2 <= r_postproc_valid_d1;
+            r_postproc_tag_d2   <= r_postproc_tag_d1;
         end if;
     end process p_saturate_and_ovf;
     -- ================================================================

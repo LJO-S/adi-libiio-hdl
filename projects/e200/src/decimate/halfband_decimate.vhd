@@ -31,12 +31,13 @@ entity halfband_decimate is
         G_INIT_FILE   : string  := "HBF_16"
     );
     port (
-        clk   : in std_logic;
-        reset : in std_logic;
+        clk : in std_logic;
         -- Input
+        i_tag   : in std_logic_vector(1 downto 0);
         i_data  : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         i_valid : in std_logic;
         -- Output
+        o_tag   : out std_logic_vector(1 downto 0);
         o_data  : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_valid : out std_logic
     );
@@ -54,6 +55,7 @@ architecture rtl of halfband_decimate is
     --------------------
     -- Signals
     --------------------
+    signal w_stage_tag_in   : t_array_slv(0 to C_NUM_STAGES)(1 downto 0)                := (others => (others => '0'));
     signal w_stage_data_in  : t_array_slv(0 to C_NUM_STAGES)(G_DATA_WIDTH - 1 downto 0) := (others => (others => '0'));
     signal w_stage_valid_in : std_logic_vector(C_NUM_STAGES downto 0)                   := (others => '0');
 begin
@@ -61,6 +63,8 @@ begin
     -- Combinatorial
     o_data              <= w_stage_data_in(w_stage_data_in'high);
     o_valid             <= w_stage_valid_in(w_stage_valid_in'high);
+    o_tag               <= w_stage_tag_in(w_stage_tag_in'high);
+    w_stage_tag_in(0)   <= i_tag;
     w_stage_data_in(0)  <= i_data;
     w_stage_valid_in(0) <= i_valid;
     -- ================================================================
@@ -71,6 +75,7 @@ begin
     -- ================================================================
     g_generate_decimate_stage : for i in 0 to C_NUM_STAGES - 1 generate
         constant C_INIT_FILE     : string := G_INIT_FILE & "_" & integer'image(i) & ".txt";
+        signal w_stage_tag_out   : std_logic_vector(1 downto 0);
         signal w_stage_data_out  : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         signal w_stage_valid_out : std_logic;
     begin
@@ -85,13 +90,18 @@ begin
             )
             port map
             (
-                clk     => clk,
+                clk => clk,
+                -- Input
+                i_tag   => w_stage_tag_in(i),
                 i_data  => w_stage_data_in(i),
                 i_valid => w_stage_valid_in(i),
+                -- Output
+                o_tag   => w_stage_tag_out,
                 o_data  => w_stage_data_out,
                 o_valid => w_stage_valid_out
             );
         -- Output bridging to next stage
+        w_stage_tag_in(i + 1)   <= w_stage_tag_out;
         w_stage_data_in(i + 1)  <= w_stage_data_out;
         w_stage_valid_in(i + 1) <= w_stage_valid_out;
         ---------------------------------------------------

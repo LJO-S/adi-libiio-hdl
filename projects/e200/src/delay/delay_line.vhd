@@ -17,10 +17,12 @@ entity delay_line is
         -- Input data
         i_data_re    : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         i_data_im    : in std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        i_data_tag   : in std_logic_vector(1 downto 0);
         i_data_valid : in std_logic;
         -- Output data
         o_data_re    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_data_im    : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_data_tag   : out std_logic_vector(1 downto 0);
         o_data_valid : out std_logic
     );
 end entity delay_line;
@@ -35,11 +37,13 @@ architecture rtl of delay_line is
     constant C_DEPTH     : integer := 2 ** C_ADDR_BITS;
     -- Type
     type t_delay_line is array (0 to C_DEPTH - 1) of std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    type t_delay_line_tag is array (0 to C_DEPTH - 1) of std_logic_vector(1 downto 0);
     -- Signals
-    signal r_delay              : unsigned(C_ADDR_BITS - 1 downto 0)     := (others => '0');
-    signal r_data_re_delay_line : t_delay_line                           := (others => (others => '0'));
-    signal r_data_im_delay_line : t_delay_line                           := (others => (others => '0'));
-    signal r_valid_delay_line   : std_logic_vector(C_DEPTH - 1 downto 0) := (others => '0');
+    signal r_delay               : unsigned(C_ADDR_BITS - 1 downto 0)     := (others => '0');
+    signal r_data_re_delay_line  : t_delay_line                           := (others => (others => '0'));
+    signal r_data_im_delay_line  : t_delay_line                           := (others => (others => '0'));
+    signal r_data_tag_delay_line : t_delay_line_tag                       := (others => (others => '0'));
+    signal r_valid_delay_line    : std_logic_vector(C_DEPTH - 1 downto 0) := (others => '0');
 begin
     -- ==========================================================================
     p_delay_line : process (clk)
@@ -50,12 +54,14 @@ begin
             end if;
             if (i_data_valid = '1') then
                 -- Shift registers
-                r_data_re_delay_line <= i_data_re & r_data_re_delay_line(r_data_re_delay_line'low to r_data_re_delay_line'high - 1);
-                r_data_im_delay_line <= i_data_im & r_data_im_delay_line(r_data_im_delay_line'low to r_data_im_delay_line'high - 1);
-                r_valid_delay_line   <= r_valid_delay_line(r_valid_delay_line'high - 1 downto r_valid_delay_line'low) & '1';
+                r_data_re_delay_line  <= i_data_re & r_data_re_delay_line(r_data_re_delay_line'low to r_data_re_delay_line'high - 1);
+                r_data_im_delay_line  <= i_data_im & r_data_im_delay_line(r_data_im_delay_line'low to r_data_im_delay_line'high - 1);
+                r_data_tag_delay_line <= i_data_tag & r_data_tag_delay_line(r_data_tag_delay_line'low to r_data_tag_delay_line'high - 1);
+                r_valid_delay_line    <= r_valid_delay_line(r_valid_delay_line'high - 1 downto r_valid_delay_line'low) & '1';
                 -- Output mux
                 o_data_re    <= r_data_re_delay_line(to_integer(r_delay));
                 o_data_im    <= r_data_im_delay_line(to_integer(r_delay));
+                o_data_tag   <= r_data_tag_delay_line(to_integer(r_delay));
                 o_data_valid <= r_valid_delay_line(to_integer(r_delay));
             end if;
         end if;

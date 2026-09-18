@@ -30,6 +30,7 @@ entity chirp_dds is
         o_data_i     : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_data_q     : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
         o_valid      : out std_logic;
+        o_new_leg    : out std_logic;
         o_new_period : out std_logic
     );
 end entity chirp_dds;
@@ -138,12 +139,20 @@ architecture rtl of chirp_dds is
     signal r_new_period_d4          : std_logic                                   := '0';
     signal r_new_period_d5          : std_logic                                   := '0';
     signal r_new_period_out         : std_logic                                   := '0';
+    signal r_new_leg                : std_logic                                   := '0';
+    signal r_new_leg_d1             : std_logic                                   := '0';
+    signal r_new_leg_d2             : std_logic                                   := '0';
+    signal r_new_leg_d3             : std_logic                                   := '0';
+    signal r_new_leg_d4             : std_logic                                   := '0';
+    signal r_new_leg_d5             : std_logic                                   := '0';
+    signal r_new_leg_out            : std_logic                                   := '0';
 begin
     -- =======================================================================
     -- Combinatorial
     o_valid      <= r_valid_out;
     o_data_i     <= r_data_out_cos;
     o_data_q     <= r_data_out_sin;
+    o_new_leg    <= r_new_leg_out;
     o_new_period <= r_new_period_out;
     -- =======================================================================
     -- Freq/Phase Accumulator
@@ -165,6 +174,7 @@ begin
                 end if;
             end if;
             r_new_period      <= i_cfg_reset;
+            r_new_leg         <= i_cfg_reset or i_cfg_ftw_hold;
             r_phase_acc_valid <= enable and i_valid;
         end if;
     end process p_freq_phase_acc;
@@ -184,6 +194,7 @@ begin
             r_phase_accumulator_cos <= r_phase_accumulator + C_QUADRATURE_PHASE_SHIFT; -- Shift phase by +90 degrees for quadrature
             r_lut_addr_valid        <= r_phase_acc_valid;
             r_new_period_d1         <= r_new_period;
+            r_new_leg_d1            <= r_new_leg;
             -----------------
             -- PIPE 1
             -----------------
@@ -194,6 +205,7 @@ begin
             r_lut_addr_cos        <= r_phase_accumulator_cos(r_phase_accumulator_cos'high - 2 downto r_phase_accumulator_cos'high - 2 - G_LUT_ADDR_WIDTH + 1);
             r_lut_addr_valid_d1   <= r_lut_addr_valid;
             r_new_period_d2       <= r_new_period_d1;
+            r_new_leg_d2          <= r_new_leg_d1;
             -----------------
             -- PIPE 2
             -----------------
@@ -204,6 +216,7 @@ begin
             r_lut_addr_cos_effective <= f_lut_idx_map(r_quadrant_sel_cos, r_lut_addr_cos);
             r_lut_addr_valid_d2      <= r_lut_addr_valid_d1;
             r_new_period_d3          <= r_new_period_d2;
+            r_new_leg_d3             <= r_new_leg_d2;
             -----------------
             -- PIPE 3
             -----------------
@@ -211,6 +224,7 @@ begin
             r_quadrant_sel_sin_d3 <= r_quadrant_sel_sin_d2;
             r_quadrant_sel_cos_d2 <= r_quadrant_sel_cos_d1;
             r_new_period_d4       <= r_new_period_d3;
+            r_new_leg_d4          <= r_new_leg_d3;
             -----------------
             -- PIPE 4
             -----------------
@@ -218,6 +232,7 @@ begin
             r_quadrant_sel_sin_d4 <= r_quadrant_sel_sin_d3;
             r_quadrant_sel_cos_d3 <= r_quadrant_sel_cos_d2;
             r_new_period_d5       <= r_new_period_d4;
+            r_new_leg_d5          <= r_new_leg_d4;
         end if;
     end process p_lut_addresses;
     -- =======================================================================
@@ -250,6 +265,7 @@ begin
             if (w_lut_valid_out_sin = '1') then
                 r_valid_out      <= '1';
                 r_new_period_out <= r_new_period_d5;
+                r_new_leg_out    <= r_new_leg_d5;
                 r_data_out_cos   <= std_logic_vector(f_lut_data_map(r_quadrant_sel_cos_d3, signed(w_lut_data_out_cos)));
                 r_data_out_sin   <= std_logic_vector(f_lut_data_map(r_quadrant_sel_sin_d4, signed(w_lut_data_out_sin)));
             end if;
