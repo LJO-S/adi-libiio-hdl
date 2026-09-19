@@ -34,7 +34,7 @@ sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 
 from common.fabric_regs import chirp_ftw
 from nco_reference import nco_checker
-from mixer_reference import mixer_checker, dechirp_checker
+from mixer_reference import mixer_checker, dechirp_checker, DELAY_OVERHEAD
 
 
 # ============================================================
@@ -297,12 +297,19 @@ for _if_sel in (0, 1):
             adc_phase=FRAMING_ADC_PHASE,
             pack_phase=_pack_phase,
         )
+        # if_sel=1 reads o_dma_sync's trigger off the dechirped/decimated
+        # tag (fmcw_core p_main_lclk, guide 3.2), which has been through
+        # mixer_dechirp's own DELAY_OVERHEAD (its docstring: 1 shift-in + 1
+        # output register) - if_sel=0 uses the raw NCO tag directly, offset
+        # 0. Measured on hardware/sim as a clean, pack_phase-independent
+        # constant, matching DELAY_OVERHEAD exactly.
+        _expect_offset = DELAY_OVERHEAD if _if_sel else 0
         testbench.test("period-framing").add_config(
             name=f"sawtooth-ifsel{_if_sel}-pack{_pack_phase}",
             generics=dict(G_TB_CONFIG=encode(_fr_cfg)),
             pre_config=nco_checker_obj.pre_config_wrapper(),
             post_check=nco_checker_obj.framing_post_check_wrapper(
-                a_cfg=_fr_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=0
+                a_cfg=_fr_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=_expect_offset
             ),
         )
 
