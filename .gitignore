@@ -34,6 +34,7 @@ ipcache
 *_html
 *.sld
 *.txt
+!projects/e200/src/decimate/*.txt
 *.qsys
 *.csv
 xst
