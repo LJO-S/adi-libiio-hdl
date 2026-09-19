@@ -4,9 +4,10 @@ use ieee.numeric_std.all;
 use ieee.math_real.all;
 entity fmcw_core is
     generic (
-        G_DATA_WIDTH    : natural := 16;
-        G_DDS_INIT_FILE : string;
-        G_MAX_DELAY     : natural := 128
+        G_DATA_WIDTH      : natural := 16;
+        G_DDS_INIT_FILE   : string;
+        G_DECIM_INIT_FILE : string  := "HBF_16"; -- src/decimate/HBF_16_{0,1,2}.txt
+        G_MAX_DELAY       : natural := 128
     );
     port (
         l_clk : in std_logic; -- axi_ad9361 l_clk
@@ -129,9 +130,19 @@ architecture rtl of fmcw_core is
     signal r_if_sel_meta, r_if_sel           : std_logic := '0';
     signal r_decim_sel_meta, r_decim_sel     : std_logic := '0';
 
-    signal r_fabric_adc_data_0 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_fabric_adc_data_1 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
-    signal r_fabric_adc_valid  : std_logic                                   := '0';
+    signal r_mux_adc_data_0 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_mux_adc_data_1 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_mux_adc_tag    : std_logic_vector(1 downto 0)                := (others => '0');
+    signal r_mux_adc_valid  : std_logic                                   := '0';
+    signal r_final_adc_tag  : std_logic_vector(1 downto 0)                := (others => '0');
+    signal r_ramp_counter   : unsigned(31 downto 0)                       := (others => '0');
+
+    signal r_adc_enable_0 : std_logic                                   := '0';
+    signal r_adc_enable_1 : std_logic                                   := '0';
+    signal r_adc_data_2   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_adc_data_3   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal r_adc_enable_2 : std_logic                                   := '0';
+    signal r_adc_enable_3 : std_logic                                   := '0';
 
     signal r_commit_b_d1 : std_logic := '0';
     signal w_commit_re   : std_logic := '0';
@@ -391,40 +402,57 @@ begin
             -- Default
             -- ---------------------------------------
             -- ADC
-            r_adc_valid    <= i_adc_valid;
-            o_adc_data_0   <= i_adc_data_0;
-            o_adc_data_1   <= i_adc_data_1;
-            o_adc_data_2   <= i_adc_data_2;
-            o_adc_data_3   <= i_adc_data_3;
-            o_adc_enable_0 <= i_adc_enable_0;
-            o_adc_enable_1 <= i_adc_enable_1;
-            o_adc_enable_2 <= i_adc_enable_2;
-            o_adc_enable_3 <= i_adc_enable_3;
+            r_adc_valid     <= r_mux_adc_valid; -- r_adc_valid tracks whatever is really reaching o_adc_data
+            r_final_adc_tag <= r_mux_adc_tag;
+            -- IQ Ch 1
+            o_adc_data_0   <= r_mux_adc_data_0;
+            o_adc_data_1   <= r_mux_adc_data_1;
+            r_adc_enable_0 <= i_adc_enable_0;
+            r_adc_enable_1 <= i_adc_enable_1;
+            o_adc_enable_0 <= r_adc_enable_0;
+            o_adc_enable_1 <= r_adc_enable_1;
+            -- IQ Ch 2
+            r_adc_data_2   <= i_adc_data_2;
+            r_adc_data_3   <= i_adc_data_3;
+            o_adc_data_2   <= r_adc_data_2;
+            o_adc_data_3   <= r_adc_data_3;
+            r_adc_enable_2 <= i_adc_enable_2;
+            r_adc_enable_3 <= i_adc_enable_3;
+            o_adc_enable_2 <= r_adc_enable_2;
+            o_adc_enable_3 <= r_adc_enable_3;
             -- DAC
             o_dac_data_0 <= i_dac_data_0;
             o_dac_data_1 <= i_dac_data_1;
             -- TDD
             o_dma_sync <= i_tdd_sync;
-            -- Fabric ADC
-            r_fabric_adc_data_0 <= w_dechirped_if_data_re_out;
-            r_fabric_adc_data_1 <= w_dechirped_if_data_im_out;
-            r_fabric_adc_valid  <= w_dechirped_if_data_valid_out;
 
             -- ---------------------------------------
             -- Mux ADC data
             -- ---------------------------------------
             if (r_ramp_en = '1') then
                 -- Ramp debug (probably remove)
-                o_adc_data_0 <= std_logic_vector(r_valid_counter_a(o_adc_data_0'range));
+                r_mux_adc_data_0 <= std_logic_vector(r_ramp_counter(o_adc_data_0'range));
+                r_mux_adc_data_1 <= std_logic_vector(r_ramp_counter(o_adc_data_1'range));
+                r_mux_adc_tag    <= w_chirp_gen_data_out_tag; -- Tag/valid come from the NCO, same as rx_dbg_mux below 
+                r_mux_adc_valid  <= w_chirp_gen_data_out_valid;
             elsif (r_rx_dbg_mux = '1') then
                 -- NCO on ADC output for debug
-                o_adc_data_0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data_0'range));
-                o_adc_data_1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data_1'range));
+                r_mux_adc_data_0 <= std_logic_vector(w_chirp_gen_data_out_re(o_adc_data_0'range));
+                r_mux_adc_data_1 <= std_logic_vector(w_chirp_gen_data_out_im(o_adc_data_1'range));
+                r_mux_adc_tag    <= w_chirp_gen_data_out_tag; -- Tag/valid come from the NCO
+                r_mux_adc_valid  <= w_chirp_gen_data_out_valid;
             elsif (r_if_sel = '1') then
                 -- De-chirped IF on ADC output
-                o_adc_data_0 <= r_fabric_adc_data_0;
-                o_adc_data_1 <= r_fabric_adc_data_1;
-                r_adc_valid  <= r_fabric_adc_valid;
+                r_mux_adc_data_0 <= w_dechirped_if_data_re_out;
+                r_mux_adc_data_1 <= w_dechirped_if_data_im_out;
+                r_mux_adc_tag    <= w_dechirped_if_data_tag_out;
+                r_mux_adc_valid  <= w_dechirped_if_data_valid_out;
+            else
+                -- Raw passthrough 
+                r_mux_adc_data_0 <= i_adc_data_0;
+                r_mux_adc_data_1 <= i_adc_data_1;
+                r_mux_adc_tag    <= w_chirp_gen_data_out_tag; -- Tag comes from the raw NCO, same as ramp_en/rx_dbg_mux above 
+                r_mux_adc_valid  <= i_adc_valid;
             end if;
 
             -- ---------------------------------------
@@ -441,6 +469,22 @@ begin
             if (i_adc_valid = '1') then
                 r_valid_counter_a      <= r_valid_counter_a + 1;
                 r_valid_counter_gray_a <= f_bin2gray(r_valid_counter_a + 1);
+            end if;
+
+            -- ---------------------------------------
+            -- Ramp debug counter. Free-runs on i_adc_valid unconditionally
+            -- (basic mux-priority sanity checks toggle ramp_en with nco_en
+            -- off, and still expect it to move) - guide 3.2's "resets on the
+            -- IF period tag" is layered on top, scoped to nco_en=1 exactly as
+            -- the guide says ("when nco_en=1, the ramp counter resets..."),
+            -- so it only overrides the free-run when the NCO is actually
+            -- providing a period tag to reset on.
+            -- ---------------------------------------
+            if (i_adc_valid = '1') then
+                r_ramp_counter <= r_ramp_counter + 1;
+            end if;
+            if (r_nco_en = '1') and (w_chirp_gen_data_out_valid = '1') and (w_chirp_gen_data_out_tag(1) = '1') then
+                r_ramp_counter <= (others => '0');
             end if;
 
             -- ---------------------------------------
@@ -470,17 +514,17 @@ begin
             -- TDD Mux
             -- ---------------------------------------
             if (r_sync_src = '1') then
-                o_dma_sync <= w_chirp_gen_data_out_new_period or r_final_data_out_new_period;
+                o_dma_sync <= r_final_adc_tag(1) or r_final_data_out_new_period;
             end if;
 
             -- ---------------------------------------
             -- Decimation select
             -- ---------------------------------------
             if (r_decim_sel = '1') then
-                XXX
-                r_fabric_adc_data_0 <= w_decimated_if_data_re_out;
-                r_fabric_adc_data_1 <= w_decimated_if_data_im_out;
-                r_fabric_adc_valid  <= w_decimated_if_data_valid_out;
+                o_adc_data_0    <= w_decimated_if_data_re_out;
+                o_adc_data_1    <= w_decimated_if_data_im_out;
+                r_adc_valid     <= w_decimated_if_data_valid_out;
+                r_final_adc_tag <= w_decimated_if_data_tag_out;
             end if;
         end if;
     end process p_main_lclk;
@@ -490,11 +534,7 @@ begin
     begin
         if rising_edge(l_clk) then
             -- Latch new period signal for DMA sync
-            if (r_if_sel = '1') then
-                r_final_data_out_new_period <= w_chirp_gen_data_out_new_period or r_final_data_out_new_period;
-            else
-                r_final_data_out_new_period <= w_chirp_gen_data_out_new_period or r_final_data_out_new_period;
-            end if;
+            r_final_data_out_new_period <= r_final_adc_tag(1) or r_final_data_out_new_period;
             -- Count ADC valids
             if (r_adc_valid = '1') and (r_final_data_out_new_period = '1') then
                 r_adc_valid_counter <= r_adc_valid_counter + 1;
@@ -570,15 +610,15 @@ begin
         generic map(
             G_DATA_WIDTH  => G_DATA_WIDTH,
             G_COEFF_WIDTH => 16,
-            G_INIT_FILE   => G_INIT_FILE
+            G_INIT_FILE   => G_DECIM_INIT_FILE
         )
         port map
         (
             clk => l_clk,
             -- Input
-            i_tag   => w_dechirped_if_data_tag_out,
-            i_data  => w_dechirped_if_data_re_out,
-            i_valid => w_dechirped_if_data_valid_out,
+            i_tag   => r_mux_adc_tag,
+            i_data  => r_mux_adc_data_0,
+            i_valid => r_mux_adc_valid,
             -- Output
             o_tag   => w_decimated_if_data_tag_out,
             o_data  => w_decimated_if_data_re_out,
@@ -588,15 +628,15 @@ begin
         generic map(
             G_DATA_WIDTH  => G_DATA_WIDTH,
             G_COEFF_WIDTH => 16,
-            G_INIT_FILE   => G_INIT_FILE
+            G_INIT_FILE   => G_DECIM_INIT_FILE
         )
         port map
         (
             clk => l_clk,
             -- Input
-            i_tag   => w_dechirped_if_data_tag_out,
-            i_data  => w_dechirped_if_data_im_out,
-            i_valid => w_dechirped_if_data_valid_out,
+            i_tag   => r_mux_adc_tag,
+            i_data  => r_mux_adc_data_1,
+            i_valid => r_mux_adc_valid,
             -- Output
             o_tag   => open,
             o_data  => w_decimated_if_data_im_out,

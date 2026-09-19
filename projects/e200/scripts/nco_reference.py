@@ -40,6 +40,7 @@ sys.path.append(
 
 from common.config import RadarConfig
 from common.fabric_regs import chirp_ftw
+from decimate_reference import dump_coeffs
 
 U32_MASK = 0xFFFFFFFF
 LUT_ADDR_BITS = 12  # quarter-wave LUT: 4096 entries (guide 4.4)
@@ -209,6 +210,7 @@ class nco_checker:
     def pre_config_wrapper(self):
         def pre_config(output_path: str) -> bool:
             dump_lut(a_output_dir=output_path)
+            dump_coeffs(a_output_dir=output_path)
             return True
 
         return pre_config

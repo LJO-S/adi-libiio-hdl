@@ -14,6 +14,7 @@ captured sample) is unaffected.
 from pathlib import Path
 import numpy as np
 from nco_reference import _accumulate_samples, dump_lut
+from decimate_reference import dump_coeffs
 
 DELAY_OVERHEAD = 2
 DATA_WIDTH = 16
@@ -378,6 +379,7 @@ class dechirp_checker:
     def pre_config_wrapper(self):
         def pre_config(output_path: str) -> bool:
             dump_lut(a_output_dir=output_path)  # DDS ROM for the fabric NCO
+            dump_coeffs(a_output_dir=output_path)  # halfband decimator taps
             return True
 
         return pre_config

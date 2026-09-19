@@ -92,6 +92,7 @@ begin
             i_ctrl_delay_valid => i_ctrl_delay_valid,
             i_tx_data_re       => i_tx_data_re,
             i_tx_data_im       => i_tx_data_im,
+            i_tx_data_tag      => (others => '0'), -- this tb doesn't exercise tag propagation
             i_tx_data_valid    => i_tx_data_valid,
             i_rx_data_re       => i_rx_data_re,
             i_rx_data_im       => i_rx_data_im,

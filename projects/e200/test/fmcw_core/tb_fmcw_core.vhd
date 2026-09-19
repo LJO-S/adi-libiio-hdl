@@ -115,8 +115,9 @@ architecture bench of fmcw_core_tb is
     constant C_STROBE_DROP_K   : natural := 100;
     constant C_STROBE_DROP_GAP : natural := 200;
     -- Generics
-    constant G_DATA_WIDTH    : natural := 16;
-    constant G_DDS_INIT_FILE : string  := output_path(runner_cfg) & "/dds_init.txt"; -- TODO this must be implemented in a script
+    constant G_DATA_WIDTH      : natural := 16;
+    constant G_DDS_INIT_FILE   : string  := output_path(runner_cfg) & "/dds_init.txt"; -- TODO this must be implemented in a script
+    constant G_DECIM_INIT_FILE : string  := output_path(runner_cfg) & "/HBF_16"; -- decimate_reference.dump_coeffs() drops the static HBF_16_*.txt here
     -- Ports
     signal l_clk          : std_logic                                   := '0';
     signal s_axi_aclk     : std_logic                                   := '0';
@@ -205,8 +206,9 @@ begin
     -- ==========================================================================
     fmcw_core_inst : entity work.fmcw_core
         generic map(
-            G_DATA_WIDTH    => G_DATA_WIDTH,
-            G_DDS_INIT_FILE => G_DDS_INIT_FILE
+            G_DATA_WIDTH      => G_DATA_WIDTH,
+            G_DDS_INIT_FILE   => G_DDS_INIT_FILE,
+            G_DECIM_INIT_FILE => G_DECIM_INIT_FILE
         )
         port map
         (
@@ -624,14 +626,14 @@ begin
         if run("axi-auto") then
             info("Hello world!");
             -----------------------------
-            -- 1. READ MAGIC -> 0x464D4333 ("FMC3")
+            -- 1. READ MAGIC -> 0x464D4334 ("FMC4", I5 decimator register map)
             -----------------------------
             axi_read(x"00");
             check(
-            s_axi_rdata = x"464D4333",
+            s_axi_rdata = x"464D4334",
             "Mismatch! Actual=" &
             to_hstring(s_axi_rdata) &
-            " vs Expected=0x464D4333"
+            " vs Expected=0x464D4334"
             );
 
             -----------------------------
