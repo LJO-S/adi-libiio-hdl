@@ -21,9 +21,17 @@ without vetoing the current one) was tried first and produces an off-by-one
 extra output on ODD-length legs specifically - ruled out because it breaks
 the invariant only when N is odd, one of the required test cases.
 
-This restart alignment is a software convention, not yet cross-checked
-against the actual RTL capture - that happens in step 4 (tb_fmcw_core,
-"Chain bit-exact") once the fork exists. Flag it there if `decimate_golden`
+This restart *count/tagging* logic (which samples produce, which output
+carries the leg-start tag) has held up under an independent, architecture-
+level cross-check (2026-09-20, see hb_stage_golden's own docstring): a
+register-accurate reimplementation agrees on every output count and every
+tag position. What did NOT hold up was `hb_stage_golden`'s original sample
+computation, which modeled a fixed window into raw sample position rather
+than the RTL's actual transposed-FIR/classification-stream structure - fixed
+in the same pass. That cross-check was still Python-vs-Python (an
+independent model of the RTL's logic, not the RTL itself); the real
+hardware/RTL-simulation cross-check is still step 4 (tb_fmcw_core, "Chain
+bit-exact") once the fork exists. Flag it there if `decimate_golden`
 disagrees with a real capture.
 """
 
@@ -76,7 +84,7 @@ def load_taps(a_dir: Path = DECIMATE_DIR) -> list[list[int]]:
 
 def dump_coeffs(a_output_dir: str, a_src_dir: Path = DECIMATE_DIR) -> None:
     """Copy the three checked-in, static HBF_16_*.txt files into a_output_dir
-    (the dds_lut.txt / dump_lut pattern, guide 5 job 1's "same files" applies
+    (the dds_init.txt / dump_lut pattern, guide 5 job 1's "same files" applies
     here too - copy, don't regenerate). Needed because every VUnit test runs
     in its own isolated sim directory, so a plain relative G_INIT_FILE only
     resolves for whichever config a pre_config hook has actually populated.
@@ -139,7 +147,7 @@ def cascade_response(
 
 def check_taps(a_taps: list[list[int]] = None) -> None:
     """Assert the checked-in coefficients are what 2.3/4.1 require. Meant to
-    run at import (the dds_lut.txt pattern) - a failure means someone
+    run at import (the dds_init.txt pattern) - a failure means someone
     regenerated the coefficients with unity_dc_gain off (guide 4.1/5): fix
     the generator invocation, do not patch the taps (2.3 derives why patching
     is fundamentally worse, not just uglier).
@@ -162,16 +170,46 @@ def hb_stage_golden(
 ) -> tuple[np.ndarray, list[int]]:
     """One halfband decimate-by-2 stage (guide 2.3/2.4).
 
-    x: input samples (int-valued; the delay line is never cleared, so it is
-       implicitly zero-padded before x[0] - matching real hardware's
-       power-on-zero, un-reset delay line - rather than waiting for the
-       window to "fill" before producing anything).
+    This mirrors the RTL's actual architecture (halfband_decimate_stage.vhd),
+    not a window into raw sample position - the two are NOT equivalent, and
+    an earlier fixed-window version of this function was wrong. The RTL is a
+    TRANSPOSED FIR: r_delay_line_upper only advances on actual upper-
+    classified samples (r_valid='1'), and r_delay_line_lower is G_NUM_TAPS_
+    LOWER+1 = u//2 entries deep, shifting the SAME way. A restart forces the
+    triggering sample to be classified "lower" (r_data_lower <= i_data)
+    regardless of what continued alternation would have given it - after an
+    ODD-length leg this creates two consecutive "lower" classifications (a
+    genuine discontinuity), which a fixed-parity/fixed-offset window model
+    cannot see, because on an ODD leg the window's assumed upper/lower
+    parity silently drifts out of sync with which raw samples the RTL
+    actually routed to r_data_upper vs r_data_lower. After an EVEN-length
+    leg the restart's forced classification coincides with what continued
+    alternation would already give, so there is no discontinuity and a
+    window model happens to still agree there - which is exactly why this
+    was easy to miss: every stage in the required test_c leg lengths
+    (5656/5660/5661/5663/262) is even EXCEPT stage 3's own (odd) input leg
+    length, and test_c's WARMUP margin swallowed the resulting transient
+    without anyone noticing it was hiding a real divergence, not just normal
+    settling. Found by an independent register-accurate reimplementation
+    (2026-09-20) that cross-checked bit-for-bit against this function and
+    disagreed for ~13/707 outputs per leg at the real SWEEP_LEN=5660 (stage
+    3 sees leg 1415, odd) - first divergence exactly at the second leg's
+    first output, confirming a transient-after-restart mechanism rather than
+    a general disagreement (tag/count logic was never wrong - see
+    test_transient_regression below for the reproduction).
+
+    x: input samples (int-valued; delay lines are never cleared, matching
+       real hardware's power-on-zero, un-reset registers).
     taps: this stage's U non-centre taps, in the symmetric order load_taps()
        returns (the file is a palindrome, so direction of application does
-       not matter).
+       not matter for the dot product itself, though it must stay consistent
+       with how upper_hist is built below).
     restart_idx: sample indices in x tagging "first sample of a leg" -
        vetoes that sample's own output and forces the NEXT sample to
-       produce (module docstring: why VETO, not just "arm").
+       produce (module docstring: why VETO, not just "arm"). The restart
+       sample's OWN value still gets stored as this stage's "lower" sample
+       (r_data_lower <= i_data in the RTL) - it is not discarded, only its
+       own output is.
 
     Returns (y, out_restart_idx): y is the int16 decimated output;
     out_restart_idx are the positions in y that carry the leg-start tag,
@@ -179,36 +217,35 @@ def hb_stage_golden(
     guide 3.1).
     """
     u = len(taps)
-    n_full = 2 * u - 1
-    centre_delay = u - 1
     taps_arr = np.array(taps, dtype=np.int64)
-
-    x = np.asarray(x, dtype=np.int64)
-    n = len(x)
-    xp = np.concatenate([np.zeros(n_full - 1, dtype=np.int64), x])
     restart_set = set(int(i) for i in restart_idx)
+
+    upper_hist = [0] * u  # last u samples actually routed to upper, newest first
+    lower_hist = [0] * (u // 2)  # r_delay_line_lower's own depth, newest first
+    sel = False  # r_sel: True means the NEXT accepted sample is "upper"
+    data_lower = 0  # r_data_lower
 
     y = []
     out_tags = []
-    phase = False
     pending_tag = False
-    for i in range(n):
-        is_restart = i in restart_set
-        produce = phase and not is_restart
-        if produce:
-            window = xp[i : i + n_full][::-1]  # index 0 = newest = x[i]
-            upper = int(np.dot(taps_arr, window[0:n_full:2]))
-            lower = int(window[centre_delay])
+    for i in range(len(x)):
+        xi = int(x[i])
+        if i in restart_set:
+            sel, data_lower, pending_tag = True, xi, True
+            continue
+        if sel:
+            upper_hist = [xi] + upper_hist[:-1]
+            lower_hist = [data_lower] + lower_hist[:-1]
+            upper = int(np.dot(taps_arr, np.array(upper_hist, dtype=np.int64)))
+            lower = lower_hist[-1]
             acc = (upper >> 15) + (lower >> 1)  # two independent floors (2.3)
             y.append(int(np.clip(acc, INT16_MIN, INT16_MAX)))
             if pending_tag:
                 out_tags.append(len(y) - 1)
                 pending_tag = False
-        if is_restart:
-            phase = True
-            pending_tag = True
+            sel = False
         else:
-            phase = not phase
+            data_lower, sel = xi, True
 
     return np.array(y, dtype=np.int16), out_tags
 
@@ -303,6 +340,63 @@ def test_c():
     return ok
 
 
+def test_transient_regression():
+    """Regression test for the transient-after-restart bug found 2026-09-20
+    (hb_stage_golden's docstring). test_c's WARMUP margin deliberately
+    excludes this exact region, so it cannot catch a regression here - this
+    test checks an EXACT value inside the transient instead, hand-derived
+    from the RTL's classification rules (module docstring), independent of
+    hb_stage_golden's own code:
+
+    Stage 0 taps (U=4): [-1089, 9281, 9281, -1089]. x[n] = n+1 (n=0..13,
+    values 1..14, all distinct/nonzero so no step of the derivation can
+    silently pass on a 0). Two legs of length 7, restarts at [0, 7] (leg
+    length 7 is odd, so this exercises exactly the "two consecutive lower
+    classifications" discontinuity).
+
+    Classification sequence by hand, tracing p_register_input's rules:
+      i=0: restart -> lower, vetoed (x=1 -> data_lower)
+      i=1: upper, PRODUCES (y[0]).  upper_hist=[2,0,0,0]  lower_hist=[1,0]
+      i=2: lower (x=3 -> data_lower)
+      i=3: upper, PRODUCES (y[1]).  upper_hist=[4,2,0,0]  lower_hist=[3,1]
+      i=4: lower (x=5 -> data_lower)
+      i=5: upper, PRODUCES (y[2]).  upper_hist=[6,4,2,0]  lower_hist=[5,3]
+      i=6: lower (x=7 -> data_lower) - never produces, about to be clobbered
+      i=7: restart -> lower, vetoed (x=8 -> data_lower, OVERWRITES x=7's 6
+           entirely; x=7 is never used anywhere - this is the real hardware
+           consequence of two lower classifications landing back to back,
+           not a modelling artefact)
+      i=8: upper, PRODUCES (y[3], leg 2's first output).
+           upper_hist = [9, 6, 4, 2]   (x=1 from leg 1 still in there - "the
+                                        first outputs of a leg are computed
+                                        partly from the previous leg's
+                                        samples", guide 2.4)
+           lower_hist = [8, 5]
+
+    y[3] = clip16((dot([-1089,9281,9281,-1089], [9,6,4,2]) >> 15)
+                   + (5 >> 1))
+         = clip16((80831 >> 15) + (5 >> 1)) = clip16(2 + 2) = 4
+
+    A fixed-window model (the original, wrong implementation) computes this
+    from a contiguous slice of raw sample position instead of the actual
+    classification stream, and gets a different (wrong) answer here.
+    """
+    taps0 = load_taps()[0]
+    x = np.arange(1, 15, dtype=np.int64)
+    y, tags = hb_stage_golden(x, taps0, [0, 7])
+
+    ok = True
+    if tags != [0, 3]:
+        print(f"test_transient_regression: tags={tags}, expected [0, 3]")
+        ok = False
+    if len(y) < 4 or int(y[3]) != 4:
+        print(
+            f"test_transient_regression: y[3]={y[3] if len(y) > 3 else 'MISSING'}, expected 4"
+        )
+        ok = False
+    return ok
+
+
 def test_d():
     """(d) the checked-in init files parse and pass check_taps()."""
     try:
@@ -347,7 +441,7 @@ def test_e():
 
 
 if __name__ == "__main__":
-    tests = [test_a, test_b, test_c, test_d, test_e]
+    tests = [test_a, test_b, test_c, test_transient_regression, test_d, test_e]
     failures = 0
     for t in tests:
         try:

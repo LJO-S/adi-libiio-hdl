@@ -19,6 +19,15 @@ M_DEPS += src/nco/chirp_generator.vhd
 M_DEPS += src/nco/dds/chirp_dds.vhd
 M_DEPS += src/nco/dds/dds_lut.vhd
 M_DEPS += src/nco/dds/dds_init.txt
+M_DEPS += src/mixer/mixer_dechirp.vhd
+M_DEPS += src/arithmetic/complex_mult.vhd
+M_DEPS += src/delay/delay_line.vhd
+M_DEPS += src/decimate/halfband_decimate.vhd
+M_DEPS += src/decimate/halfband_decimate_stage.vhd
+M_DEPS += src/decimate/halfband_decimate_pkg.vhd
+M_DEPS += src/decimate/HBF_16_0.txt
+M_DEPS += src/decimate/HBF_16_1.txt
+M_DEPS += src/decimate/HBF_16_2.txt
 
 LIB_DEPS += axi_ad9361
 LIB_DEPS += axi_dmac

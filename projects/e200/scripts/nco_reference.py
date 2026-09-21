@@ -57,7 +57,7 @@ def dds_lut_table(
     for i in [0, N).
 
     This is also the function guide Section 8 wants generating
-    src/nco/dds/dds_lut.txt / dds_init.txt (see tb_fmcw_core's
+    src/nco/dds/dds_init.txt (see tb_fmcw_core's
     G_DDS_INIT_FILE) - once this works, add a __main__ entry point here that
     writes it, so the ROM and the reference vectors below can never drift
     apart.
@@ -353,10 +353,18 @@ class nco_checker:
             n = a_cfg_a["capture_samples"]
             k = a_commit_k
             ref_a = _accumulate_samples(
-                a_cfg_a["ftw_start"], a_cfg_a["ftw_slope"], a_cfg_a["chirp_len"], False, k
+                a_cfg_a["ftw_start"],
+                a_cfg_a["ftw_slope"],
+                a_cfg_a["chirp_len"],
+                False,
+                k,
             )
             ref_b = _accumulate_samples(
-                a_cfg_b["ftw_start"], a_cfg_b["ftw_slope"], a_cfg_b["chirp_len"], False, n - k
+                a_cfg_b["ftw_start"],
+                a_cfg_b["ftw_slope"],
+                a_cfg_b["chirp_len"],
+                False,
+                n - k,
             )
             ref = np.concatenate([ref_a, ref_b])
             return self._check_against_ref(ref, output_path, n, a_fs_hz, False)

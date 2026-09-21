@@ -117,6 +117,7 @@ set_false_path -to [get_cells -hier -filter {name =~ *r_sync_src_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_commit_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_dac_en0_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_if_sel_meta*}]
+set_false_path -to [get_cells -hier -filter {name =~ *r_decim_sel_meta*}]
 # Gray counters
 set_false_path -to [get_cells -hier -filter {name =~ *r_valid_counter_gray_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_chirp_counter_gray_meta*}]
@@ -124,4 +125,10 @@ set_false_path -to [get_cells -hier -filter {name =~ *r_cfg_ftw_start_pending*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_cfg_ftw_slope_pending*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_cfg_chirp_len_pending*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_cfg_triangle_en_pending*}]
-set_false_path -to [get_cells -hier -filter {name =~ *mixer_dechirp_inst*r_delay_reg*}]
+# r_dechirp_dly (s_axi_aclk) -> delay_line's r_delay (l_clk): data is quasi-static
+# (COMMIT-latched, guarded by the synced r_cfg_valid pulse), so the crossing needs
+# no setup/hold closure, but set_false_path let synthesis/route ignore it entirely -
+# use datapath_only instead so it is still bounded to one destination-clock period.
+set_max_delay -datapath_only \
+    -to [get_cells -hier -filter {name =~ *mixer_dechirp_inst*r_delay_reg*}] \
+    [get_property PERIOD [get_clocks -of_objects [get_cells -hier -filter {name =~ *mixer_dechirp_inst*r_delay_reg*}]]]

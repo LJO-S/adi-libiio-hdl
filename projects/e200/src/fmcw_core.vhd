@@ -136,6 +136,8 @@ architecture rtl of fmcw_core is
     signal r_mux_adc_valid  : std_logic                                   := '0';
     signal r_final_adc_tag  : std_logic_vector(1 downto 0)                := (others => '0');
     signal r_ramp_counter   : unsigned(31 downto 0)                       := (others => '0');
+    signal w_ramp_restart   : std_logic;
+    signal w_ramp_value     : unsigned(31 downto 0);
 
     signal r_adc_enable_0 : std_logic                                   := '0';
     signal r_adc_enable_1 : std_logic                                   := '0';
@@ -214,6 +216,13 @@ begin
     -- ==========================================================================
     -- Combinatorial
     w_commit_re <= r_commit_b xor r_commit_b_d1;
+    -- Ramp debug: the sample carrying the period tag IS the ramp origin, so the
+    -- value is taken combinatorially and the counter reloads at 1 behind it.
+    -- Registering a reset instead would put 0 on the sample AFTER the tag, i.e.
+    -- the tagged sample would still hold the previous leg's last value
+    w_ramp_restart <= r_nco_en and w_chirp_gen_data_out_valid and w_chirp_gen_data_out_tag(1);
+    w_ramp_value   <= (others => '0') when w_ramp_restart = '1' else
+        r_ramp_counter;
     -- Axi connections
     s_axi_rvalid  <= r_rvalid;
     s_axi_arready <= r_arready;
@@ -431,8 +440,8 @@ begin
             -- ---------------------------------------
             if (r_ramp_en = '1') then
                 -- Ramp debug (probably remove)
-                r_mux_adc_data_0 <= std_logic_vector(r_ramp_counter(o_adc_data_0'range));
-                r_mux_adc_data_1 <= std_logic_vector(r_ramp_counter(o_adc_data_1'range));
+                r_mux_adc_data_0 <= std_logic_vector(w_ramp_value(o_adc_data_0'range));
+                r_mux_adc_data_1 <= std_logic_vector(w_ramp_value(o_adc_data_1'range));
                 r_mux_adc_tag    <= w_chirp_gen_data_out_tag; -- Tag/valid come from the NCO, same as rx_dbg_mux below 
                 r_mux_adc_valid  <= w_chirp_gen_data_out_valid;
             elsif (r_rx_dbg_mux = '1') then
@@ -472,19 +481,24 @@ begin
             end if;
 
             -- ---------------------------------------
-            -- Ramp debug counter. Free-runs on i_adc_valid unconditionally
-            -- (basic mux-priority sanity checks toggle ramp_en with nco_en
-            -- off, and still expect it to move) - guide 3.2's "resets on the
-            -- IF period tag" is layered on top, scoped to nco_en=1 exactly as
-            -- the guide says ("when nco_en=1, the ramp counter resets..."),
-            -- so it only overrides the free-run when the NCO is actually
-            -- providing a period tag to reset on.
+            -- Ramp debug counter. Advances on the same strobe the ramp mux
+            -- emits on:
+            --   nco_en=1 -> w_chirp_gen_data_out_valid, the mux's own valid in
+            --               ramp mode (guide 7.1 runs ramp_en|nco_en).
+            --   nco_en=0 -> i_adc_valid, so the mux-priority sanity check
+            --               (ramp_en beats rx_dbg_mux, NCO idle so it emits no
+            --               valids at all) still sees the counter move.
             -- ---------------------------------------
-            if (i_adc_valid = '1') then
+            if (r_nco_en = '1') then
+                if (w_chirp_gen_data_out_valid = '1') then
+                    if (w_ramp_restart = '1') then
+                        r_ramp_counter <= to_unsigned(1, r_ramp_counter'length);
+                    else
+                        r_ramp_counter <= r_ramp_counter + 1;
+                    end if;
+                end if;
+            elsif (i_adc_valid = '1') then
                 r_ramp_counter <= r_ramp_counter + 1;
-            end if;
-            if (r_nco_en = '1') and (w_chirp_gen_data_out_valid = '1') and (w_chirp_gen_data_out_tag(1) = '1') then
-                r_ramp_counter <= (others => '0');
             end if;
 
             -- ---------------------------------------

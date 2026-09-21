@@ -287,11 +287,18 @@ if {[llength $custom_vhdl_files] > 0} {
 # path resolves (dds_lut.vhd's G_INIT_FILE default is the bare name).
 add_files -norecurse $ad_hdl_dir/projects/e200/src/nco/dds/dds_init.txt
 
+# decimate reads this ROM at elaboration; add it to the project so a relative
+# path resolves (halfband_decimate.vhd's G_INIT_FILE default is the bare name).
+add_files -norecurse $ad_hdl_dir/projects/e200/src/decimate/HBF_16_0.txt
+add_files -norecurse $ad_hdl_dir/projects/e200/src/decimate/HBF_16_1.txt
+add_files -norecurse $ad_hdl_dir/projects/e200/src/decimate/HBF_16_2.txt
+
 create_bd_cell -type module -reference fmcw_core fmcw_core_0
 # Set the ROM path immediately - before any connections - so the window between
 # cell creation and the generic being set is as small as possible. Parent
 # generics have no default, so a missing set_property still fails loudly.
 set_property CONFIG.G_DDS_INIT_FILE $ad_hdl_dir/projects/e200/src/nco/dds/dds_init.txt [get_bd_cells fmcw_core_0]
+set_property CONFIG.G_DECIM_INIT_FILE $ad_hdl_dir/projects/e200/src/decimate/HBF_16 [get_bd_cells fmcw_core_0]
 # -----------------------------------------------------------------------
 
 # connections

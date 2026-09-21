@@ -35,6 +35,7 @@ ipcache
 *.sld
 *.txt
 !projects/e200/src/decimate/*.txt
+!projects/e200/src/nco/dds/**/*.txt
 *.qsys
 *.csv
 xst
