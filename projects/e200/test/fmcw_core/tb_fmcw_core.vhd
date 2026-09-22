@@ -29,22 +29,23 @@ architecture bench of fmcw_core_tb is
         -- sample offset at which to write+commit it. Unused / don't-care by
         -- every other test, but decode() reads all keys at elaboration time
         -- so run.py must still supply them on every config.
-        ftw_start_b     : string;
-        ftw_slope_b     : string;
-        chirp_len_b     : string;
-        commit_at       : string;
+        ftw_start_b : string;
+        ftw_slope_b : string;
+        chirp_len_b : string;
+        commit_at   : string;
         -- dechirp: DECHIRP_DLY register value, and the tb echo shift-register
         -- depth (i_adc_data = o_dac_data delayed by echo_delay samples).
-        dechirp_dly     : string;
-        echo_delay      : string;
+        dechirp_dly : string;
+        echo_delay  : string;
         -- dma-sync framing (I4 sync_src + IF_SEL hang): IF_SEL register value
         -- (0 = ADC passthrough, o_adc_valid 1 l_clk behind i_adc_valid;
         -- 1 = dechirped IF, o_adc_valid 7 l_clk behind), the ADC strobe
         -- counter's start offset vs the DAC one, and which o_adc_valid the
         -- cpack beat model calls the second of its 2-sample pair.
-        if_sel          : string;
-        adc_phase       : string;
-        pack_phase      : string;
+        if_sel     : string;
+        adc_phase  : string;
+        pack_phase : string;
+        decim_sel  : string;
     end record t_tb_cfg;
 
     impure function decode (encoded_tb_config : string) return t_tb_cfg is
@@ -63,7 +64,8 @@ architecture bench of fmcw_core_tb is
         echo_delay      => string(get(encoded_tb_config, "echo_delay")),
         if_sel          => string(get(encoded_tb_config, "if_sel")),
         adc_phase       => string(get(encoded_tb_config, "adc_phase")),
-        pack_phase      => string(get(encoded_tb_config, "pack_phase"))
+        pack_phase      => string(get(encoded_tb_config, "pack_phase")),
+        decim_sel       => string(get(encoded_tb_config, "decim_sel"))
         );
     end function decode;
 
@@ -104,7 +106,7 @@ architecture bench of fmcw_core_tb is
     -- the dechirp path survives it because delay_line's o_data_valid is a HELD
     -- LEVEL, so mixer_dechirp's w_sample_valid follows the RX strobe alone and
     -- does not need the two strobes to coincide. Must be < C_ADC_VALID_PERIOD.
-    constant C_ADC_PHASE  : natural   := integer'value(C_TB_CONFIG.adc_phase);
+    constant C_ADC_PHASE : natural := integer'value(C_TB_CONFIG.adc_phase);
     -- Which o_adc_valid the cpack model treats as the 2nd sample of its pair.
     constant C_PACK_PHASE : std_logic := f_to_sl(integer'value(C_TB_CONFIG.pack_phase));
     -- dechirp: tb echo shift-register. Depth must exceed any echo_delay used.
@@ -114,10 +116,13 @@ architecture bench of fmcw_core_tb is
     -- this many l_clk cycles (~12 DAC-strobe periods) before resuming.
     constant C_STROBE_DROP_K   : natural := 100;
     constant C_STROBE_DROP_GAP : natural := 200;
+    -- decimate-chain: periods captured per section (passthrough, decimated).
+    -- Must match K in decimate_reference.py's decimate_chain_checker.
+    constant C_DECIMATE_CHAIN_K : natural := 4;
     -- Generics
     constant G_DATA_WIDTH      : natural := 16;
     constant G_DDS_INIT_FILE   : string  := output_path(runner_cfg) & "/dds_init.txt"; -- TODO this must be implemented in a script
-    constant G_DECIM_INIT_FILE : string  := output_path(runner_cfg) & "/HBF_16"; -- decimate_reference.dump_coeffs() drops the static HBF_16_*.txt here
+    constant G_DECIM_INIT_FILE : string  := output_path(runner_cfg) & "/HBF_16";       -- decimate_reference.dump_coeffs() drops the static HBF_16_*.txt here
     -- Ports
     signal l_clk          : std_logic                                   := '0';
     signal s_axi_aclk     : std_logic                                   := '0';
@@ -178,13 +183,13 @@ architecture bench of fmcw_core_tb is
     signal tb_capture_cnt : natural   := 0;   -- samples written so far (p_capture drives)
     -- strobe-drop: when '0', i_dac_valid_0 strobes are suppressed (the counter
     -- keeps running, so strobes resume in phase). Idle '1'.
-    signal tb_strobe_en   : std_logic := '1';
+    signal tb_strobe_en : std_logic := '1';
     -- dechirp: when '1', i_adc_data is an echo of o_dac_data and p_capture
     -- records o_adc_data_* on o_adc_valid instead of o_dac_data_* on i_dac_valid_0.
     type t_echo_sr is array (0 to C_ECHO_DEPTH - 1) of std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal tb_dechirp_mode : std_logic  := '0';
-    signal tb_echo_re      : t_echo_sr  := (others => (others => '0'));
-    signal tb_echo_im      : t_echo_sr  := (others => (others => '0'));
+    signal tb_dechirp_mode : std_logic := '0';
+    signal tb_echo_re      : t_echo_sr := (others => (others => '0'));
+    signal tb_echo_im      : t_echo_sr := (others => (others => '0'));
     -- cpack / axi_dmac beat model (see p_beat_model). util_cpack packs 2
     -- samples into one 64-bit beat, so a beat happens on every 2nd
     -- o_adc_valid; tb_pack_2nd marks which one that is.
@@ -195,6 +200,14 @@ architecture bench of fmcw_core_tb is
     -- grades every o_dma_sync high-window it sees and counts them.
     signal tb_sync_check_en : std_logic := '0';
     signal tb_sync_windows  : natural   := 0;
+    -- decimate-legs (I5 3.4 "Samples per leg"): valids between consecutive
+    -- o_dma_sync RISING edges, one window per period (the IF_SEL=1 trigger is
+    -- the PERIOD tag, not the leg tag, so a triangle window spans both legs).
+    -- main sets tb_leg_expect and arms tb_leg_count_en; p_leg_count_check
+    -- grades every closed window and counts them in tb_leg_windows.
+    signal tb_leg_count_en : std_logic := '0';
+    signal tb_leg_expect   : natural   := 0;
+    signal tb_leg_windows  : natural   := 0;
     -- Functions
     -------------------------
     -- Procedures
@@ -292,8 +305,8 @@ begin
         x"1234";
     i_adc_data_1 <= tb_echo_im(C_ECHO_DELAY - 1) when tb_dechirp_mode = '1' else
         x"5678";
-    i_adc_data_2   <= (others => '0');
-    i_adc_data_3   <= (others => '0');
+    i_adc_data_2 <= (others => '0');
+    i_adc_data_3 <= (others => '0');
     -- dechirp echo: shift o_dac_data into the SR once per DAC strobe.
     p_echo : process (l_clk)
     begin
@@ -386,6 +399,44 @@ begin
                 "never clear needs_sync");
             end if;
             v_prev := o_dma_sync;
+        end if;
+    end process;
+
+    -- decimate-legs: count o_adc_valid between o_dma_sync rising edges and
+    -- grade each closed window against tb_leg_expect, skipping the first two
+    -- (arm slack, then the window that starts mid-stream - guide 7.2's "first
+    -- drop index" indexing applies here too).
+    p_leg_count_check : process (l_clk)
+        variable v_prev    : std_logic := '0';
+        variable v_count   : natural   := 0;
+        variable v_started : boolean   := false;
+    begin
+        if rising_edge(l_clk) then
+            if tb_leg_count_en = '0' then
+                v_count   := 0;
+                v_prev    := '0';
+                v_started := false;
+            else
+                if o_dma_sync = '1' and v_prev = '0' then
+                    -- rising edge: a period boundary. Grade the window that
+                    -- just closed (none on the very first edge after arming).
+                    if v_started then
+                        if tb_leg_windows >= 2 then
+                            check(v_count = tb_leg_expect,
+                            "decimate-legs window " & integer'image(tb_leg_windows) &
+                            ": valids=" & integer'image(v_count) &
+                            " vs expected=" & integer'image(tb_leg_expect));
+                        end if;
+                        tb_leg_windows <= tb_leg_windows + 1;
+                    end if;
+                    v_started := true;
+                    v_count   := 0;
+                end if;
+                if o_adc_valid = '1' then
+                    v_count := v_count + 1;
+                end if;
+                v_prev := o_dma_sync;
+            end if;
         end if;
     end process;
     -- ==========================================================================
@@ -616,7 +667,9 @@ begin
         variable v_aen0, v_aen1, v_aen2, v_aen3 : std_logic;
         variable v_a, v_b                       : unsigned(G_DATA_WIDTH - 1 downto 0);
         -- period-framing: expected CHIRP_COUNT delta over the capture window
-        variable v_chirps                       : integer;
+        variable v_chirps     : integer;
+        -- decimate-chain: decimated samples per period (see run("decimate-chain"))
+        variable v_dec_period : integer;
     begin
         test_runner_setup(runner, runner_cfg);
         s_axi_aresetn <= '0';
@@ -678,6 +731,24 @@ begin
             "STATUS(dac_enable_0=1) Actual=" & to_hstring(s_axi_rdata) &
             " vs Expected=0x00000001"
             );
+
+            -----------------------------
+            -- 3c. DECIMATE_SEL (0x28) RW 
+            -----------------------------
+            axi_write(x"28", x"0000_0001");
+            axi_read(x"28");
+            check(s_axi_rdata = x"0000_0001",
+            "DECIMATE_SEL readback Actual=" & to_hstring(s_axi_rdata) &
+            " vs Expected=0x00000001");
+            wait_clock(s_axi_aclk, 4);
+
+            axi_write(x"28", x"0000_0000");
+            axi_read(x"28");
+            check(s_axi_rdata = x"0000_0000",
+            "DECIMATE_SEL readback Actual=" & to_hstring(s_axi_rdata) &
+            " vs Expected=0x00000000");
+            wait_clock(s_axi_aclk, 4);
+
             -----------------------------
             -- 4. WRITE CTRL = 0x0...01
             -- Enables ramp
@@ -877,7 +948,7 @@ begin
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
             axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
             axi_write(x"04", x"0000_0000");                             -- sawtooth, NCO off
-            axi_write(x"20", x"0000_0001");                            -- commit A
+            axi_write(x"20", x"0000_0001");                             -- commit A
             axi_write(x"04", std_logic_vector(to_unsigned(2 + 4, 32))); -- CTRL_NCO_EN | CTRL_TX_SRC
 
             wait until rising_edge(l_clk) and i_dac_valid_0 = '1';
@@ -893,7 +964,7 @@ begin
             check(s_axi_rdata = f_dec_str_to_slv32(C_TB_CONFIG.ftw_start_b),
             "FTW_START shadow readback: " & to_hstring(s_axi_rdata) & " /= B " &
             to_hstring(f_dec_str_to_slv32(C_TB_CONFIG.ftw_start_b)));
-            axi_write(x"20", x"0000_0001");                            -- commit B
+            axi_write(x"20", x"0000_0001"); -- commit B
 
             wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
             tb_capture_en <= '0';
@@ -914,7 +985,7 @@ begin
             end if;
             axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
             axi_write(x"20", x"0000_0001"); -- commit
-            v_ctrl := 2 + 4; -- CTRL_NCO_EN | CTRL_TX_SRC
+            v_ctrl := 2 + 4;                -- CTRL_NCO_EN | CTRL_TX_SRC
             if C_TB_CONFIG.triangle_en = "1" then
                 v_ctrl := v_ctrl + 8;
             end if;
@@ -951,14 +1022,14 @@ begin
             -- bit-exact check and CHIRP_COUNT are unaffected - only the
             -- o_dma_sync / beat timing changes, which is the point.
             axi_write(x"2C", std_logic_vector(to_unsigned(
-                integer'value(C_TB_CONFIG.if_sel), 32)));                    -- IF_SEL
+            integer'value(C_TB_CONFIG.if_sel), 32)));                        -- IF_SEL
             axi_write(x"04", x"0000_0000");                                  -- sawtooth, NCO off
-            axi_write(x"20", x"0000_0001");                                 -- commit
+            axi_write(x"20", x"0000_0001");                                  -- commit
             axi_write(x"04", std_logic_vector(to_unsigned(2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
 
-            wait_clock(l_clk, 20);                                          -- let the gray sync settle
+            wait_clock(l_clk, 20); -- let the gray sync settle
             axi_read(x"1C");
-            v_integer := to_integer(unsigned(s_axi_rdata));                 -- CHIRP_COUNT baseline (NCO frozen -> 0)
+            v_integer := to_integer(unsigned(s_axi_rdata)); -- CHIRP_COUNT baseline (NCO frozen -> 0)
 
             tb_sync_check_en <= '1';
             tb_strobe_en     <= '1';
@@ -966,7 +1037,7 @@ begin
             tb_capture_en <= '1';
             wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
             tb_capture_en <= '0';
-            tb_strobe_en  <= '0';                                          -- freeze the NCO again
+            tb_strobe_en  <= '0'; -- freeze the NCO again
 
             -- i_adc_valid free-runs regardless of tb_strobe_en, so the last
             -- o_dma_sync window still closes on its own; give it room before
@@ -980,7 +1051,7 @@ begin
             axi_read(x"1C");
             -- one new_period per sawtooth period -> ceil(capture_samples / chirp_len)
             v_chirps := (integer'value(C_TB_CONFIG.capture_samples) + integer'value(C_TB_CONFIG.chirp_len) - 1)
-                        / integer'value(C_TB_CONFIG.chirp_len);
+                / integer'value(C_TB_CONFIG.chirp_len);
             check(to_integer(unsigned(s_axi_rdata)) - v_integer = v_chirps,
             "CHIRP_COUNT delta = " &
             integer'image(to_integer(unsigned(s_axi_rdata)) - v_integer) &
@@ -1000,15 +1071,111 @@ begin
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
             axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
             axi_write(x"24", std_logic_vector(to_unsigned(
-                integer'value(C_TB_CONFIG.dechirp_dly), 32)));            -- DECHIRP_DLY
-            axi_write(x"2C", x"0000_0001");                              -- IF_SEL = 1
-            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32))); -- NCO off, triangle?
-            axi_write(x"20", x"0000_0001");                             -- commit (latches DECHIRP_DLY)
+            integer'value(C_TB_CONFIG.dechirp_dly), 32)));                       -- DECHIRP_DLY
+            axi_write(x"2C", x"0000_0001");                                      -- IF_SEL = 1
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));         -- NCO off, triangle?
+            axi_write(x"20", x"0000_0001");                                      -- commit (latches DECHIRP_DLY)
             axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl + 2 + 4, 32))); -- NCO_EN | TX_SRC
 
             wait until rising_edge(l_clk) and o_adc_valid = '1';
             tb_capture_en <= '1';
             wait until tb_capture_cnt = integer'value(C_TB_CONFIG.capture_samples);
+            tb_capture_en <= '0';
+        elsif run("decimate-legs") then
+            -- I5 3.4 "Samples per leg": chirp_len=262 in run.py is
+            -- deliberately not a multiple of 8, so the decimator's restart
+            -- absorbs an irregular gap every leg - this is the fork's one
+            -- actual logic change (halfband_decimate_stage's restart
+            -- branch), and IF_SEL=1/sync_src=1 puts o_dma_sync on the
+            -- decimated stream's period tag, which is what
+            -- p_leg_count_check windows against.
+            tb_dechirp_mode <= '1';
+            v_ctrl := 0;
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := 8;
+            end if;
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            axi_write(x"24", std_logic_vector(to_unsigned(
+            integer'value(C_TB_CONFIG.dechirp_dly), 32)));
+            axi_write(x"28", std_logic_vector(to_unsigned(
+            integer'value(C_TB_CONFIG.decim_sel), 32))); -- DECIMATE_SEL
+            axi_write(x"2C", x"0000_0001");              -- IF_SEL = 1
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
+            axi_write(x"20", x"0000_0001"); -- COMMIT
+
+            -- Expected valids per period window: chirp_len, /8 if the
+            -- decimator is live, doubled in triangle mode (the period tag
+            -- spans both legs).
+            v_integer := integer'value(C_TB_CONFIG.chirp_len);
+            if C_TB_CONFIG.decim_sel = "1" then
+                v_integer := v_integer / 8;
+            end if;
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_integer := v_integer * 2;
+            end if;
+            tb_leg_expect   <= v_integer;
+            tb_leg_count_en <= '1';
+
+            -- nco_en | tx_src | sync_src, one write, after COMMIT and after
+            -- tb_leg_count_en is armed so no early period tag is missed.
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl + 2 + 4 + 32, 32)));
+
+            -- 7 windows graded: discard the first 2 (arm slack, then the
+            -- window that starts mid-stream), check the next 5.
+            wait until tb_leg_windows = 7;
+            tb_leg_count_en <= '0';
+        elsif run("decimate-chain") then
+            -- I5 3.4 "Chain bit-exact": DECIMATE_SEL is live (not
+            -- commit-latched) and the NCO stream is exactly periodic, so
+            -- this A/Bs the decimator against itself instead of modelling
+            -- NCO+mixer - mixer_dechirp_tb already owns that numerics; what
+            -- is unproven is the decimator in situ. Passthrough
+            -- (decim_sel=0) then decimated (decim_sel=1), C_DECIMATE_CHAIN_K
+            -- periods each, both appended to the same output_data.txt;
+            -- decimate_chain_checker splits the two sections.
+            tb_dechirp_mode <= '1';
+            v_ctrl := 2 + 4 + 32; -- NCO_EN | TX_SRC | SYNC_SRC
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := v_ctrl + 8; -- CTRL_TRIANGLE_EN
+            end if;
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            axi_write(x"24", std_logic_vector(to_unsigned(
+            integer'value(C_TB_CONFIG.dechirp_dly), 32)));
+            axi_write(x"28", x"0000_0000"); -- DECIMATE_SEL = 0 (passthrough)
+            axi_write(x"2C", x"0000_0001"); -- IF_SEL = 1
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
+
+            -- Period length in samples: raw (passthrough) and decimated.
+            -- The decimated count MUST be computed per-leg (chirp_len/8)
+            -- THEN doubled for triangle - not period_len/8, which
+            -- floor-divides wrong whenever chirp_len isn't a multiple of 8
+            -- (262/8=32/leg -> 64/period in triangle; floor(524/8)=65).
+            v_integer    := integer'value(C_TB_CONFIG.chirp_len);
+            v_dec_period := v_integer / 8;
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_integer    := v_integer * 2;
+                v_dec_period := v_dec_period * 2;
+            end if;
+
+            -- Phase 1: passthrough, K periods from the next period boundary.
+            wait until rising_edge(o_dma_sync);
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = C_DECIMATE_CHAIN_K * v_integer;
+            tb_capture_en <= '0';
+
+            -- Phase 2: decimated. DECIMATE_SEL is live, no COMMIT needed.
+            -- Capture stays disarmed until the next period boundary after
+            -- the switch, so no transitional sample from the switchover
+            -- lands in either section.
+            axi_write(x"28", x"0000_0001");
+            wait until rising_edge(o_dma_sync);
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = C_DECIMATE_CHAIN_K * v_integer
+                + C_DECIMATE_CHAIN_K * v_dec_period;
             tb_capture_en <= '0';
         end if;
         test_runner_cleanup(runner);

@@ -283,7 +283,7 @@ begin
                         s_axi_rdata <= std_logic_vector(r_if_sel_slv);
                     when x"34" =>
                         -- STATUS (read-only)
-                        --   bit 0 = axi_ad9361 dac_enable_i0. 
+                        --   bit 0 = axi_ad9361 dac_enable_i0.
                         s_axi_rdata    <= (others => '0');
                         s_axi_rdata(0) <= r_dac_en0_sync;
                     when others =>

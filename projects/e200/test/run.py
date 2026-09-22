@@ -35,6 +35,7 @@ sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 from common.fabric_regs import chirp_ftw
 from nco_reference import nco_checker
 from mixer_reference import mixer_checker, dechirp_checker, DELAY_OVERHEAD
+from decimate_reference import decimate_chain_checker
 
 
 # ============================================================
@@ -169,9 +170,16 @@ _base_ftw_start, _base_ftw_slope, _base_sweep_len = chirp_ftw(
 # if_sel/adc_phase/pack_phase default to today's behaviour: ADC passthrough,
 # ADC and DAC strobes in phase, cpack pair phase as it falls out of reset.
 COMMIT_KEYS_UNUSED = dict(
-    ftw_start_b=0, ftw_slope_b=0, chirp_len_b=0, commit_at=0,
-    dechirp_dly=0, echo_delay=1,
-    if_sel=0, adc_phase=0, pack_phase=0,
+    ftw_start_b=0,
+    ftw_slope_b=0,
+    chirp_len_b=0,
+    commit_at=0,
+    dechirp_dly=0,
+    echo_delay=1,
+    if_sel=0,
+    adc_phase=0,
+    pack_phase=0,
+    decim_sel=0,
 )
 
 BASE_CONFIG = dict(
@@ -212,7 +220,10 @@ for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
         post_check=nco_checker_obj.post_check_wrapper(a_cfg=config, a_fs_hz=TB_FS_HZ),
     )
 
-# strobe-drop (guide check 5): sawtooth NCO run (BASE_CONFIG is exactly that),
+# ------------------
+# strobe-drop
+# ------------------
+# : sawtooth NCO run (BASE_CONFIG is exactly that),
 # but the tb suppresses i_dac_valid_0 for a stretch mid-capture. Gating the
 # strobe must not perturb the sample sequence, so the reference is unchanged
 # and post_check is reused verbatim - a phase/FTW/counter drift during the gap
@@ -224,7 +235,10 @@ testbench.test("strobe-drop").add_config(
     post_check=nco_checker_obj.post_check_wrapper(a_cfg=BASE_CONFIG, a_fs_hz=TB_FS_HZ),
 )
 
-# commit-atomicity (guide 3.1): start on set A, then mid-run write set B to
+# ------------------
+# commit-atomicity
+# ------------------
+# : start on set A, then mid-run write set B to
 # FTW_START/SLOPE/SWEEP_LEN + COMMIT. A sawtooth commit lands exactly at the
 # next period boundary k (phase -> 0, r_ftw reloads FTW_START), so the
 # reference is A for [0, k) and B for [k, n). B differs in all three fields
@@ -250,6 +264,7 @@ commit_cfg = dict(
     if_sel=0,
     adc_phase=0,
     pack_phase=0,
+    decim_sel=0,
 )
 testbench.test("commit-atomicity").add_config(
     name="sawtooth",
@@ -272,7 +287,10 @@ testbench.test("commit-atomicity").add_config(
     ),
 )
 
-# period-framing (guide check 2 + the I4 sync_src/IF_SEL hang): sawtooth NCO
+# ------------------
+# period-framing
+# ------------------
+# (guide check 2 + the I4 sync_src/IF_SEL hang): sawtooth NCO
 # run (BASE_CONFIG) with CTRL_SYNC_SRC set so o_dma_sync carries
 # chirp_generator's new_period marker. The tb logs it as output_data.txt's 3rd
 # column and reads CHIRP_COUNT (0x1C, gray-synced) with the NCO frozen at both
@@ -313,7 +331,10 @@ for _if_sel in (0, 1):
             ),
         )
 
-# dechirp (integration): NCO -> internal delay_line -> mixer -> IF_SEL mux ->
+# ------------------
+# dechirp (integration):
+# ------------------
+# NCO -> internal delay_line -> mixer -> IF_SEL mux ->
 # o_adc_data. The tb feeds i_adc_data a DECHIRP_ECHO-sample-delayed copy of
 # o_dac_data (echo shift register), writes DECHIRP_DLY (0x24) + IF_SEL (0x2C),
 # and captures o_adc_data_* on o_adc_valid. This is a plumbing/spectral check,
@@ -351,6 +372,7 @@ for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
         if_sel=0,
         adc_phase=0,
         pack_phase=0,
+        decim_sel=0,
     )
     testbench.test("dechirp").add_config(
         name=_name,
@@ -365,6 +387,85 @@ for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
             bw_hz=TB_BW_HZ,
         ),
     )
+
+# ------------------
+# Decimate
+# ------------------
+# decimate-legs (I5 3.4 "Samples per leg"): chirp_len=262 is deliberately not
+# a multiple of 8, so the decimator's restart (halfband_decimate_stage's one
+# actual logic change vs the upstream fpga-filters fork) absorbs an irregular
+# gap every leg. Cross of decim_sel (bypass vs /8) x triangle_en (period = 1
+# leg vs 2 legs) proves the restart chains down all three stages and across a
+# triangle turnaround, not just a plain sawtooth. Expected valids per
+# o_dma_sync period window: 262/524 at decim_sel=0, 32/64 at decim_sel=1.
+DECIMATE_LEGS_LEN = 262
+_dl_start, _dl_slope, _dl_len = chirp_ftw(
+    TB_BW_HZ, DECIMATE_LEGS_LEN / TB_FS_HZ, TB_FS_HZ
+)
+assert _dl_len == DECIMATE_LEGS_LEN
+
+for _tri in (0, 1):
+    for _dsel in (0, 1):
+        _dl_cfg = dict(
+            ftw_start=_dl_start,
+            ftw_slope=_dl_slope,
+            chirp_len=_dl_len,
+            triangle_en=_tri,
+            capture_samples=8 * _dl_len,
+            ftw_start_b=0,
+            ftw_slope_b=0,
+            chirp_len_b=0,
+            commit_at=0,
+            dechirp_dly=DECHIRP_DLY,
+            echo_delay=DECHIRP_ECHO,
+            if_sel=0,
+            adc_phase=0,
+            pack_phase=0,
+            decim_sel=_dsel,
+        )
+        testbench.test("decimate-legs").add_config(
+            name=f"{'triangle' if _tri else 'sawtooth'}-decim{_dsel}",
+            generics=dict(G_TB_CONFIG=encode(_dl_cfg)),
+        )
+
+# decimate-chain (I5 3.4 "Chain bit-exact"): capture the SAME NCO+mixer IF
+# stream through the decimator twice - decim_sel=0 (passthrough) then live
+# (decim_sel=1, DECIMATE_SEL being live not commit-latched) - and feed the
+# passthrough capture into decimate_golden as decimate_chain_checker's input,
+# instead of also modelling NCO+mixer here: mixer_dechirp_tb already owns
+# that numerics, what's unproven is the decimator in situ. Reuses _dl_*
+# (chirp_len=262) so it exercises the same irregular-gap restart as
+# decimate-legs.
+decimate_chain_checker_obj = decimate_chain_checker()
+DECIMATE_CHAIN_K = 4  # must match C_DECIMATE_CHAIN_K in tb_fmcw_core.vhd
+
+for _tri in (0, 1):
+    _chain_cfg = dict(
+        ftw_start=_dl_start,
+        ftw_slope=_dl_slope,
+        chirp_len=_dl_len,
+        triangle_en=_tri,
+        capture_samples=8 * _dl_len,
+        ftw_start_b=0,
+        ftw_slope_b=0,
+        chirp_len_b=0,
+        commit_at=0,
+        dechirp_dly=DECHIRP_DLY,
+        echo_delay=DECHIRP_ECHO,
+        if_sel=0,
+        adc_phase=0,
+        pack_phase=0,
+        decim_sel=0,
+    )
+    testbench.test("decimate-chain").add_config(
+        name="triangle" if _tri else "sawtooth",
+        generics=dict(G_TB_CONFIG=encode(_chain_cfg)),
+        pre_config=dechirp_checker_obj.pre_config_wrapper(),
+        post_check=decimate_chain_checker_obj.post_check_wrapper(
+            chirp_len=_dl_len, triangle_en=bool(_tri), k=DECIMATE_CHAIN_K
+        ),
+    )
+
 # ============================================================
 # mixer_dechirp_tb
 # ============================================================
@@ -377,6 +478,7 @@ _mixer_ftw_start, _mixer_ftw_slope, _mixer_sweep_len = chirp_ftw(
     TB_BW_HZ, MIXER_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
 )
 MIXER_CAPTURE = 4 * MIXER_SWEEP_LEN + 4
+
 
 def _mixer_config(
     delay,
@@ -413,6 +515,7 @@ def _mixer_config(
     )
     return stim_cfg, tb_cfg
 
+
 # --- chirp: positive residual, mid-range delay ---
 _sc, _tc = _mixer_config(delay=10, target_delay=170)
 mixer_test.add_config(
@@ -420,8 +523,11 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -432,8 +538,11 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=0),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=0, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=0,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -444,8 +553,11 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=60),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=60, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=60,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -456,8 +568,11 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -470,8 +585,11 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -482,8 +600,11 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=255),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=255, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=255,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -493,15 +614,21 @@ mixer_test.add_config(
 _sc, _tc = _mixer_config(delay=10, target_delay=170)
 _OFS = 10 + 2
 _sc["force_tx"] = (
-    (200, 23170, 23170), (800, 23170, 23170),        # pr -> +clamp
-    (500, -23170, -23170), (1100, -23170, -23170),   # pr -> -clamp
-    (300, 23170, -23170), (900, 23170, -23170),      # pi -> -clamp
-    (600, 23170, 23170),                             # pi -> +clamp (rx im neg)
+    (200, 23170, 23170),
+    (800, 23170, 23170),  # pr -> +clamp
+    (500, -23170, -23170),
+    (1100, -23170, -23170),  # pr -> -clamp
+    (300, 23170, -23170),
+    (900, 23170, -23170),  # pi -> -clamp
+    (600, 23170, 23170),  # pi -> +clamp (rx im neg)
 )
 _sc["force_rx"] = (
-    (200 + _OFS, 32767, 32767), (800 + _OFS, 32767, 32767),
-    (500 + _OFS, 32767, 32767), (1100 + _OFS, 32767, 32767),
-    (300 + _OFS, 32767, 32767), (900 + _OFS, 32767, 32767),
+    (200 + _OFS, 32767, 32767),
+    (800 + _OFS, 32767, 32767),
+    (500 + _OFS, 32767, 32767),
+    (1100 + _OFS, 32767, 32767),
+    (300 + _OFS, 32767, 32767),
+    (900 + _OFS, 32767, 32767),
     (600 + _OFS, 32767, -32768),
 )
 mixer_test.add_config(
@@ -509,24 +636,30 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
 # --- delay-retune: DECHIRP_DLY rewritten mid-capture (the tune-by-eye path).
 #     Output is golden(delay) then golden(delay2) with no valid drop. ---
 _RETUNE_AT = MIXER_CAPTURE // 2
-_sc, _tc = _mixer_config(
-    delay=10, target_delay=170, delay2=120, retune_at=_RETUNE_AT
-)
+_sc, _tc = _mixer_config(delay=10, target_delay=170, delay2=120, retune_at=_RETUNE_AT)
 mixer_test.add_config(
     name="delay-retune",
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.retune_post_check_wrapper(
-        stim_cfg=_sc, delay=10, delay2=120, retune_at=_RETUNE_AT,
-        capture_samples=MIXER_CAPTURE, fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        delay2=120,
+        retune_at=_RETUNE_AT,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -542,8 +675,13 @@ mixer_test.add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.skip_post_check_wrapper(
-        stim_cfg=_sc, delay=10, skip_at=_SKIP_AT, skip_len=_SKIP_LEN,
-        capture_samples=MIXER_CAPTURE, fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        skip_at=_SKIP_AT,
+        skip_len=_SKIP_LEN,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 
@@ -554,8 +692,11 @@ mixer_tb.test("strobe-drop").add_config(
     generics=dict(G_TB_CONFIG=encode(_tc)),
     pre_config=mixer_checker_obj.pre_config_wrapper(stim_cfg=_sc, delay=10),
     post_check=mixer_checker_obj.post_check_wrapper(
-        stim_cfg=_sc, delay=10, capture_samples=MIXER_CAPTURE,
-        fs_hz=TB_FS_HZ, bw_hz=TB_BW_HZ,
+        stim_cfg=_sc,
+        delay=10,
+        capture_samples=MIXER_CAPTURE,
+        fs_hz=TB_FS_HZ,
+        bw_hz=TB_BW_HZ,
     ),
 )
 

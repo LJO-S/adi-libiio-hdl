@@ -263,6 +263,89 @@ def decimate_golden(
     return x, idx
 
 
+def _read_output(path: Path):
+    """Parse tb_fmcw_core's dechirp-mode output_data.txt ("o_adc_data_0
+    o_adc_data_1" per row) -> (re, im) int64 arrays. Local copy of
+    mixer_reference's _read_output - not imported from there, since
+    mixer_reference already imports dump_coeffs from this module and a
+    reverse import would be circular.
+    """
+    re_l, im_l = [], []
+    with open(path) as f:
+        for line in f:
+            parts = line.split()
+            re_l.append(0 if "X" in parts[0] or "U" in parts[0] else _from_bin(parts[0]))
+            im_l.append(0 if "X" in parts[1] or "U" in parts[1] else _from_bin(parts[1]))
+    return np.array(re_l, dtype=np.int64), np.array(im_l, dtype=np.int64)
+
+
+class decimate_chain_checker:
+    """VUnit post_check for tb_fmcw_core's "decimate-chain" integration test
+    (guide 3.4 "Chain bit-exact").
+
+    DECIMATE_SEL is live (not commit-latched) and the NCO+mixer IF is exactly
+    periodic, so the test captures the SAME stream twice - passthrough
+    (decim_sel=0) then decimated (decim_sel=1) - instead of this checker
+    modelling NCO+mixer too: mixer_dechirp_tb already owns the mixer's own
+    bit-exact numerics, so the only thing unproven here is the decimator in
+    situ, checked by feeding decimate_golden the passthrough capture as its
+    input and comparing against the decimated capture.
+
+    The DUT's delay lines hold the previous period's history (never cleared,
+    guide 2.4); decimate_golden starts from zero. Priming with one tiled
+    period of the (periodic) passthrough capture and dropping the
+    corresponding leading model outputs removes that startup mismatch - see
+    the "primed" comment below.
+    """
+
+    def post_check_wrapper(self, chirp_len: int, triangle_en: bool, k: int):
+        def post_check(output_path: str) -> bool:
+            act_r, act_i = _read_output(Path(output_path) / "output_data.txt")
+
+            period_len = chirp_len * (2 if triangle_en else 1)
+            # Decimated count is per-leg (chirp_len // 8) THEN doubled for
+            # triangle - not period_len // 8, which floor-divides wrong
+            # whenever chirp_len isn't a multiple of 8 (matches
+            # tb_fmcw_core's v_dec_period computation exactly).
+            dec_period = (chirp_len // DECIM_RATIO) * (2 if triangle_en else 1)
+            n_pass = k * period_len
+            n_dec = k * dec_period
+
+            if len(act_r) != n_pass + n_dec:
+                print(
+                    f"decimate-chain: captured {len(act_r)}, expected "
+                    f"{n_pass + n_dec} ({n_pass} passthrough + {n_dec} decimated)"
+                )
+                return False
+
+            taps = load_taps()
+            ok = True
+            for name, raw, dec in (
+                ("I", act_r[:n_pass], act_r[n_pass:]),
+                ("Q", act_i[:n_pass], act_i[n_pass:]),
+            ):
+                # raw is exactly period_len-periodic in steady state and
+                # starts at a period (== leg) boundary, so tiling its own
+                # first period on as a stand-in for "whatever came before"
+                # is exact, not an approximation - decimate_golden's delay
+                # lines see the same history the DUT's would have.
+                primed = np.concatenate([raw[:period_len], raw])
+                restart_idx = list(range(0, len(primed), chirp_len))
+                ref, _ = decimate_golden(primed, taps, restart_idx)
+                ref = ref[dec_period:]
+
+                if not np.array_equal(ref, dec):
+                    n_bad = int(np.sum(ref != dec)) if len(ref) == len(dec) else -1
+                    print(
+                        f"decimate-chain[{name}]: mismatch vs decimate_golden "
+                        f"({n_bad if n_bad >= 0 else 'length differs, ' + str(len(ref)) + ' vs ' + str(len(dec))})"
+                    )
+                    ok = False
+            return ok
+
+        return post_check
+
+
 # ---------------------------------------------------------------------------
 # Offline tests (guide 5), plain asserts, no board.
 
@@ -440,8 +523,68 @@ def test_e():
     return ok
 
 
+def test_f():
+    """Regression test for decimate_chain_checker's priming/dropping trick
+    (guide 3.4 "Chain bit-exact", tb_fmcw_core's "decimate-chain" test).
+
+    The checker only ever sees K periods captured from some arbitrary period
+    offset into a hardware run - never the true history the DUT's delay
+    lines actually hold. It reconstructs an equivalent history by tiling the
+    (periodic) capture's own first period on the front and dropping the
+    corresponding leading model outputs. This checks that reconstruction is
+    EXACT against a real zero-initialized decimate_golden run that has seen
+    every period from t=0, across sawtooth and triangle, several capture
+    start offsets, and the real SWEEP_LEN=5660.
+    """
+    taps = load_taps()
+
+    def run_case(chirp_len, triangle, num_periods, capture_start_period, k, seed):
+        rng = np.random.default_rng(seed)
+        period_len = chirp_len * (2 if triangle else 1)
+        dec_period = (chirp_len // DECIM_RATIO) * (2 if triangle else 1)
+
+        # One random period, tiled - "exactly periodic in steady state".
+        one_period = rng.integers(-30000, 30000, size=period_len, dtype=np.int64)
+        full = np.tile(one_period, num_periods)
+        full_restart_idx = list(range(0, len(full), chirp_len))
+        ref_full, _ = decimate_golden(full, taps, full_restart_idx)
+
+        # What a hardware capture gives: K periods starting mid-stream, with
+        # real (non-zero) prior history the checker never gets to see.
+        s = capture_start_period * period_len
+        raw = full[s : s + k * period_len]
+        dec_true = ref_full[
+            capture_start_period * dec_period : (capture_start_period + k) * dec_period
+        ]
+
+        # The checker's own reconstruction, from `raw` alone.
+        primed = np.concatenate([raw[:period_len], raw])
+        restart_idx = list(range(0, len(primed), chirp_len))
+        ref, _ = decimate_golden(primed, taps, restart_idx)
+        ref = ref[dec_period:]
+
+        return np.array_equal(ref, dec_true)
+
+    cases = [
+        (262, False, 10, 3, 4, 1),
+        (262, True, 10, 3, 4, 2),
+        (262, True, 8, 1, 4, 3),
+        (256, False, 10, 5, 4, 4),
+        (5660, True, 6, 2, 3, 5),
+    ]
+    ok = True
+    for chirp_len, triangle, num_periods, start, k, seed in cases:
+        if not run_case(chirp_len, triangle, num_periods, start, k, seed):
+            print(
+                f"test_f: chirp_len={chirp_len} triangle={triangle} "
+                f"start_period={start} k={k}: priming reconstruction mismatch"
+            )
+            ok = False
+    return ok
+
+
 if __name__ == "__main__":
-    tests = [test_a, test_b, test_c, test_transient_regression, test_d, test_e]
+    tests = [test_a, test_b, test_c, test_transient_regression, test_d, test_e, test_f]
     failures = 0
     for t in tests:
         try:
