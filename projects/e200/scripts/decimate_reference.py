@@ -264,19 +264,56 @@ def decimate_golden(
 
 
 def _read_output(path: Path):
-    """Parse tb_fmcw_core's dechirp-mode output_data.txt ("o_adc_data_0
-    o_adc_data_1" per row) -> (re, im) int64 arrays. Local copy of
-    mixer_reference's _read_output - not imported from there, since
-    mixer_reference already imports dump_coeffs from this module and a
+    """Parse tb_fmcw_core's dechirp-mode output_data.txt -> (re, im, sync)
+    int64 arrays. Rows are "o_adc_data_0 o_adc_data_1 o_dma_sync"; the sync
+    column is what lets a checker find a period boundary in the file instead
+    of assuming the capture was armed on one.
+
+    Local copy of mixer_reference's _read_output - not imported from there,
+    since mixer_reference already imports dump_coeffs from this module and a
     reverse import would be circular.
     """
-    re_l, im_l = [], []
+    re_l, im_l, sync_l = [], [], []
     with open(path) as f:
         for line in f:
             parts = line.split()
             re_l.append(0 if "X" in parts[0] or "U" in parts[0] else _from_bin(parts[0]))
             im_l.append(0 if "X" in parts[1] or "U" in parts[1] else _from_bin(parts[1]))
-    return np.array(re_l, dtype=np.int64), np.array(im_l, dtype=np.int64)
+            sync_l.append(1 if len(parts) > 2 and parts[2] == "1" else 0)
+    return (
+        np.array(re_l, dtype=np.int64),
+        np.array(im_l, dtype=np.int64),
+        np.array(sync_l, dtype=np.int64),
+    )
+
+
+def _first_sync_rise(sync: np.ndarray) -> int:
+    """Index of the first 0 -> 1 edge in the captured o_dma_sync column, i.e.
+    the start of the first whole sync window in the section. -1 if there is
+    none. The tb arms mid-period so row 0 is always unmarked.
+    """
+    for i in range(1, len(sync)):
+        if sync[i] == 1 and sync[i - 1] == 0:
+            return i
+    return -1
+
+
+# o_dma_sync's position relative to the period-tagged sample is NOT the same
+# on the two sides of the DECIMATE_SEL mux, and the difference is a measured
+# property of the RTL, not a modelling choice:
+#
+#   passthrough  - the sync window opens ON the tagged sample's own beat.
+#   decimated    - halfband_decimate_stage's o_tag is a level that changes on
+#                  an OUTPUT edge, so by the time it has propagated to
+#                  o_dma_sync the tagged output's beat has gone by: the window
+#                  opens one decimated sample late.
+#
+# Both are inside guide 7.2's "expect 0 or 1" for FABRIC_FRAME_TRIM, so this
+# is a constant to know rather than a hang. The checker asserts it instead of
+# searching for whatever offset happens to fit - if the RTL's sync placement
+# moves, this test is supposed to fail.
+SYNC_LAG_PASSTHROUGH = 0
+SYNC_LAG_DECIMATED = 1
 
 
 class decimate_chain_checker:
@@ -291,6 +328,11 @@ class decimate_chain_checker:
     situ, checked by feeding decimate_golden the passthrough capture as its
     input and comparing against the decimated capture.
 
+    Each section holds k+1 periods captured from an arbitrary point
+    mid-period; the period boundary inside it is located from the o_dma_sync
+    column (minus the per-mode lag above) and the k whole periods after it
+    are what gets compared.
+
     The DUT's delay lines hold the previous period's history (never cleared,
     guide 2.4); decimate_golden starts from zero. Priming with one tiled
     period of the (periodic) passthrough capture and dropping the
@@ -300,7 +342,7 @@ class decimate_chain_checker:
 
     def post_check_wrapper(self, chirp_len: int, triangle_en: bool, k: int):
         def post_check(output_path: str) -> bool:
-            act_r, act_i = _read_output(Path(output_path) / "output_data.txt")
+            act_r, act_i, act_sync = _read_output(Path(output_path) / "output_data.txt")
 
             period_len = chirp_len * (2 if triangle_en else 1)
             # Decimated count is per-leg (chirp_len // 8) THEN doubled for
@@ -308,8 +350,8 @@ class decimate_chain_checker:
             # whenever chirp_len isn't a multiple of 8 (matches
             # tb_fmcw_core's v_dec_period computation exactly).
             dec_period = (chirp_len // DECIM_RATIO) * (2 if triangle_en else 1)
-            n_pass = k * period_len
-            n_dec = k * dec_period
+            n_pass = (k + 1) * period_len
+            n_dec = (k + 1) * dec_period
 
             if len(act_r) != n_pass + n_dec:
                 print(
@@ -318,13 +360,28 @@ class decimate_chain_checker:
                 )
                 return False
 
+            b_pass = _first_sync_rise(act_sync[:n_pass]) - SYNC_LAG_PASSTHROUGH
+            b_dec = _first_sync_rise(act_sync[n_pass:]) - SYNC_LAG_DECIMATED
+            if b_pass < 0 or b_dec < 0:
+                print(
+                    "decimate-chain: no whole o_dma_sync window in a section "
+                    f"(passthrough boundary {b_pass}, decimated {b_dec})"
+                )
+                return False
+            if b_pass + k * period_len > n_pass or b_dec + k * dec_period > n_dec:
+                print(
+                    f"decimate-chain: boundary too late to fit {k} periods "
+                    f"(passthrough {b_pass}/{period_len}, "
+                    f"decimated {b_dec}/{dec_period})"
+                )
+                return False
+
             taps = load_taps()
             ok = True
-            for name, raw, dec in (
-                ("I", act_r[:n_pass], act_r[n_pass:]),
-                ("Q", act_i[:n_pass], act_i[n_pass:]),
-            ):
-                # raw is exactly period_len-periodic in steady state and
+            for name, chan in (("I", act_r), ("Q", act_i)):
+                raw = chan[b_pass : b_pass + k * period_len]
+                dec = chan[n_pass + b_dec : n_pass + b_dec + k * dec_period]
+                # raw is exactly period_len-periodic in steady state and now
                 # starts at a period (== leg) boundary, so tiling its own
                 # first period on as a stand-in for "whatever came before"
                 # is exact, not an approximation - decimate_golden's delay

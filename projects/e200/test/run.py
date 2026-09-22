@@ -223,7 +223,7 @@ for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
 # ------------------
 # strobe-drop
 # ------------------
-# : sawtooth NCO run (BASE_CONFIG is exactly that),
+# Sawtooth NCO run (BASE_CONFIG is exactly that),
 # but the tb suppresses i_dac_valid_0 for a stretch mid-capture. Gating the
 # strobe must not perturb the sample sequence, so the reference is unchanged
 # and post_check is reused verbatim - a phase/FTW/counter drift during the gap
@@ -238,7 +238,7 @@ testbench.test("strobe-drop").add_config(
 # ------------------
 # commit-atomicity
 # ------------------
-# : start on set A, then mid-run write set B to
+# Start on set A, then mid-run write set B to
 # FTW_START/SLOPE/SWEEP_LEN + COMMIT. A sawtooth commit lands exactly at the
 # next period boundary k (phase -> 0, r_ftw reloads FTW_START), so the
 # reference is A for [0, k) and B for [k, n). B differs in all three fields
@@ -290,7 +290,7 @@ testbench.test("commit-atomicity").add_config(
 # ------------------
 # period-framing
 # ------------------
-# (guide check 2 + the I4 sync_src/IF_SEL hang): sawtooth NCO
+# Sawtooth NCO
 # run (BASE_CONFIG) with CTRL_SYNC_SRC set so o_dma_sync carries
 # chirp_generator's new_period marker. The tb logs it as output_data.txt's 3rd
 # column and reads CHIRP_COUNT (0x1C, gray-synced) with the NCO frozen at both
@@ -332,7 +332,7 @@ for _if_sel in (0, 1):
         )
 
 # ------------------
-# dechirp (integration):
+# dechirp (integration)
 # ------------------
 # NCO -> internal delay_line -> mixer -> IF_SEL mux ->
 # o_adc_data. The tb feeds i_adc_data a DECHIRP_ECHO-sample-delayed copy of
@@ -411,7 +411,9 @@ for _tri in (0, 1):
             ftw_slope=_dl_slope,
             chirp_len=_dl_len,
             triangle_en=_tri,
-            capture_samples=8 * _dl_len,
+            # unused: the decimate-legs branch grades o_dma_sync windows and
+            # never arms the capture. decode() still needs the key.
+            capture_samples=0,
             ftw_start_b=0,
             ftw_slope_b=0,
             chirp_len_b=0,
@@ -426,6 +428,10 @@ for _tri in (0, 1):
         testbench.test("decimate-legs").add_config(
             name=f"{'triangle' if _tri else 'sawtooth'}-decim{_dsel}",
             generics=dict(G_TB_CONFIG=encode(_dl_cfg)),
+            # dumps dds_init.txt AND HBF_16_*.txt into output_path - both
+            # G_DDS_INIT_FILE and G_DECIM_INIT_FILE resolve there, so without
+            # it the DDS ROM and the halfband taps come up empty.
+            pre_config=dechirp_checker_obj.pre_config_wrapper(),
         )
 
 # decimate-chain (I5 3.4 "Chain bit-exact"): capture the SAME NCO+mixer IF
@@ -445,7 +451,9 @@ for _tri in (0, 1):
         ftw_slope=_dl_slope,
         chirp_len=_dl_len,
         triangle_en=_tri,
-        capture_samples=8 * _dl_len,
+        # unused: the decimate-chain branch sizes its own two captures from
+        # chirp_len / triangle_en. decode() still needs the key.
+        capture_samples=0,
         ftw_start_b=0,
         ftw_slope_b=0,
         chirp_len_b=0,

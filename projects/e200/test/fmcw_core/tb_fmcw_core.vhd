@@ -454,11 +454,16 @@ begin
     begin
         if rising_edge(l_clk) then
             if tb_capture_en = '1' and tb_dechirp_mode = '1' then
-                -- dechirp: IF output on o_adc_data_* / o_adc_valid (2 columns)
+                -- dechirp: IF output on o_adc_data_* / o_adc_valid, plus
+                -- o_dma_sync as a 3rd column so a checker can locate the
+                -- period boundary in the file instead of assuming the
+                -- capture happened to be armed on it (decimate-chain).
                 if o_adc_valid = '1' then
                     write(v_line, o_adc_data_0);
                     write(v_line, string'(" "));
                     write(v_line, o_adc_data_1);
+                    write(v_line, string'(" "));
+                    write(v_line, o_dma_sync);
                     writeline(v_output_file, v_line);
                     tb_capture_cnt <= tb_capture_cnt + 1;
                 end if;
@@ -667,7 +672,7 @@ begin
         variable v_aen0, v_aen1, v_aen2, v_aen3 : std_logic;
         variable v_a, v_b                       : unsigned(G_DATA_WIDTH - 1 downto 0);
         -- period-framing: expected CHIRP_COUNT delta over the capture window
-        variable v_chirps     : integer;
+        variable v_chirps : integer;
         -- decimate-chain: decimated samples per period (see run("decimate-chain"))
         variable v_dec_period : integer;
     begin
@@ -1136,9 +1141,9 @@ begin
             -- periods each, both appended to the same output_data.txt;
             -- decimate_chain_checker splits the two sections.
             tb_dechirp_mode <= '1';
-            v_ctrl := 2 + 4 + 32; -- NCO_EN | TX_SRC | SYNC_SRC
+            v_ctrl := 0;
             if C_TB_CONFIG.triangle_en = "1" then
-                v_ctrl := v_ctrl + 8; -- CTRL_TRIANGLE_EN
+                v_ctrl := 8; -- CTRL_TRIANGLE_EN
             end if;
             axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
@@ -1148,6 +1153,8 @@ begin
             axi_write(x"28", x"0000_0000"); -- DECIMATE_SEL = 0 (passthrough)
             axi_write(x"2C", x"0000_0001"); -- IF_SEL = 1
             axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));
+            axi_write(x"20", x"0000_0001");                                           -- COMMIT
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl + 2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
 
             -- Period length in samples: raw (passthrough) and decimated.
             -- The decimated count MUST be computed per-leg (chirp_len/8)
@@ -1161,21 +1168,28 @@ begin
                 v_dec_period := v_dec_period * 2;
             end if;
 
-            -- Phase 1: passthrough, K periods from the next period boundary.
+            -- Phase 1: passthrough. Arm in the middle of a period - after a
+            -- sync window has opened AND closed - so row 0 is unmarked and
+            -- the first 0->1 edge in the o_dma_sync column is a whole
+            -- boundary the checker can key off. K+1 periods are captured so
+            -- at least K whole ones follow that boundary.
             wait until rising_edge(o_dma_sync);
+            wait until falling_edge(o_dma_sync);
             tb_capture_en <= '1';
-            wait until tb_capture_cnt = C_DECIMATE_CHAIN_K * v_integer;
+            wait until tb_capture_cnt = (C_DECIMATE_CHAIN_K + 1) * v_integer;
             tb_capture_en <= '0';
 
             -- Phase 2: decimated. DECIMATE_SEL is live, no COMMIT needed.
-            -- Capture stays disarmed until the next period boundary after
-            -- the switch, so no transitional sample from the switchover
-            -- lands in either section.
+            -- Let the 2-flop sync land, then arm mid-period the same way, so
+            -- no transitional sample from the switchover lands in the
+            -- section and the first 0->1 edge is again a whole boundary.
             axi_write(x"28", x"0000_0001");
+            wait_clock(l_clk, 20);
             wait until rising_edge(o_dma_sync);
+            wait until falling_edge(o_dma_sync);
             tb_capture_en <= '1';
-            wait until tb_capture_cnt = C_DECIMATE_CHAIN_K * v_integer
-                + C_DECIMATE_CHAIN_K * v_dec_period;
+            wait until tb_capture_cnt = (C_DECIMATE_CHAIN_K + 1) * v_integer
+            + (C_DECIMATE_CHAIN_K + 1) * v_dec_period;
             tb_capture_en <= '0';
         end if;
         test_runner_cleanup(runner);
