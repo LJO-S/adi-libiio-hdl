@@ -277,8 +277,12 @@ def _read_output(path: Path):
     with open(path) as f:
         for line in f:
             parts = line.split()
-            re_l.append(0 if "X" in parts[0] or "U" in parts[0] else _from_bin(parts[0]))
-            im_l.append(0 if "X" in parts[1] or "U" in parts[1] else _from_bin(parts[1]))
+            re_l.append(
+                0 if "X" in parts[0] or "U" in parts[0] else _from_bin(parts[0])
+            )
+            im_l.append(
+                0 if "X" in parts[1] or "U" in parts[1] else _from_bin(parts[1])
+            )
             sync_l.append(1 if len(parts) > 2 and parts[2] == "1" else 0)
     return (
         np.array(re_l, dtype=np.int64),
@@ -296,24 +300,6 @@ def _first_sync_rise(sync: np.ndarray) -> int:
         if sync[i] == 1 and sync[i - 1] == 0:
             return i
     return -1
-
-
-# o_dma_sync's position relative to the period-tagged sample is NOT the same
-# on the two sides of the DECIMATE_SEL mux, and the difference is a measured
-# property of the RTL, not a modelling choice:
-#
-#   passthrough  - the sync window opens ON the tagged sample's own beat.
-#   decimated    - halfband_decimate_stage's o_tag is a level that changes on
-#                  an OUTPUT edge, so by the time it has propagated to
-#                  o_dma_sync the tagged output's beat has gone by: the window
-#                  opens one decimated sample late.
-#
-# Both are inside guide 7.2's "expect 0 or 1" for FABRIC_FRAME_TRIM, so this
-# is a constant to know rather than a hang. The checker asserts it instead of
-# searching for whatever offset happens to fit - if the RTL's sync placement
-# moves, this test is supposed to fail.
-SYNC_LAG_PASSTHROUGH = 0
-SYNC_LAG_DECIMATED = 1
 
 
 class decimate_chain_checker:
@@ -360,8 +346,9 @@ class decimate_chain_checker:
                 )
                 return False
 
-            b_pass = _first_sync_rise(act_sync[:n_pass]) - SYNC_LAG_PASSTHROUGH
-            b_dec = _first_sync_rise(act_sync[n_pass:]) - SYNC_LAG_DECIMATED
+            # Sync opens on the period-tagged sample (lag 0), so the first edge is the boundary.
+            b_pass = _first_sync_rise(act_sync[:n_pass])
+            b_dec = _first_sync_rise(act_sync[n_pass:])
             if b_pass < 0 or b_dec < 0:
                 print(
                     "decimate-chain: no whole o_dma_sync window in a section "
@@ -440,7 +427,7 @@ def test_b():
 def test_c():
     """(c) a ramp of step 1 with restarts at its drops gives N // 8 outputs
     per leg and a ramp of step exactly 8 inside each leg, for N mod 8 =
-    0..7."""
+    0..7. The ramp wraps each leg, like r_ramp_counter on the board."""
     taps = load_taps()
     # Samples after ANY leg boundary that still mix old/new-leg data through
     # the cascade's combined delay-line "memory" (guide 2.4: delay lines are
@@ -453,7 +440,7 @@ def test_c():
     ok = True
     for n in (5656, 5660, 5661, 5663, 262):
         n_legs = 4
-        x = np.arange(n * n_legs, dtype=np.int64)
+        x = np.concatenate([np.arange(n, dtype=np.int64)] * n_legs)
         restart_idx = list(range(0, n * n_legs, n))
         y, tags = decimate_golden(x, taps, restart_idx)
 
@@ -467,6 +454,22 @@ def test_c():
             ok = False
 
         steps = np.diff(y.astype(np.int64))
+
+        # Fail if the transient reaches the end of WARMUP, so it bounds rather than hides it.
+        for _i, _m in enumerate(tags):
+            _leg_end = bounds[_i + 1]
+            _last_bad = -1
+            for _j in range(_m, min(_leg_end, len(steps))):
+                if steps[_j] != 8:
+                    _last_bad = _j - _m
+            if _last_bad >= WARMUP:
+                print(
+                    f"test_c: n={n}: transient after tag {_m} runs "
+                    f"{_last_bad + 1} outputs, WARMUP={WARMUP} no longer "
+                    f"bounds it"
+                )
+                ok = False
+
         excluded = set()
         for m in tags:
             excluded.update(range(max(0, m - 1), m + WARMUP))

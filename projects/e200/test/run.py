@@ -35,7 +35,8 @@ sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 from common.fabric_regs import chirp_ftw
 from nco_reference import nco_checker
 from mixer_reference import mixer_checker, dechirp_checker, DELAY_OVERHEAD
-from decimate_reference import decimate_chain_checker
+from decimate_reference import decimate_chain_checker, DECIM_RATIO
+from ramp_reset_check import ramp_reset_post_check
 
 
 # ============================================================
@@ -151,17 +152,16 @@ test = testbench.test("auto")
 
 # Small synthetic sweep for a fast sim and not the radar's real B/T/FS (100 us
 # at 56.6 MSPS would be 5660 samples/leg). FS/BW kept at realistic values so
-# the FTW math below is exercised the same way it will be in the field;
-# duration is picked backwards from the desired sweep length instead.
+# the FTW math below is exercised the same way it will be in the field.
+# chirp_ftw takes the sweep length in samples, as register_image does.
 TB_FS_HZ = 56.6e6
 TB_BW_HZ = 50e6
 TB_SWEEP_LEN = 64
 
 nco_checker_obj = nco_checker()
 
-_base_ftw_start, _base_ftw_slope, _base_sweep_len = chirp_ftw(
-    TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
-)
+_base_sweep_len = TB_SWEEP_LEN
+_base_ftw_start, _base_ftw_slope = chirp_ftw(TB_BW_HZ, _base_sweep_len, TB_FS_HZ)
 
 # decode() in the tb reads the set-B / commit_at / dechirp / dma-sync keys at
 # elaboration time for every config, but only commit-atomicity / dechirp /
@@ -196,10 +196,8 @@ testbench.set_generic("G_TB_CONFIG", encode(BASE_CONFIG))
 testbench.set_pre_config(nco_checker_obj.pre_config_wrapper())
 
 for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
-    ftw_start, ftw_slope, sweep_len = chirp_ftw(
-        TB_BW_HZ, TB_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
-    )
-    assert sweep_len == TB_SWEEP_LEN
+    sweep_len = TB_SWEEP_LEN
+    ftw_start, ftw_slope = chirp_ftw(TB_BW_HZ, sweep_len, TB_FS_HZ)
 
     config = dict(
         ftw_start=ftw_start,
@@ -244,7 +242,8 @@ testbench.test("strobe-drop").add_config(
 # reference is A for [0, k) and B for [k, n). B differs in all three fields
 # (half the BW, shorter sweep) to exercise the full atomic reload. commit_at
 # is early in period 1 so the AXI burst + CDC settle well before k.
-_ca_b_start, _ca_b_slope, _ca_b_len = chirp_ftw(TB_BW_HZ / 2, 48 / TB_FS_HZ, TB_FS_HZ)
+_ca_b_len = 48
+_ca_b_start, _ca_b_slope = chirp_ftw(TB_BW_HZ / 2, _ca_b_len, TB_FS_HZ)
 CA_COMMIT_AT = _base_sweep_len + _base_sweep_len // 4  # 80
 CA_K = _base_sweep_len * -(-(CA_COMMIT_AT + 1) // _base_sweep_len)  # 128
 CA_CAPTURE = 8 * _base_sweep_len + 4  # 516
@@ -331,6 +330,31 @@ for _if_sel in (0, 1):
             ),
         )
 
+# I5 3.4 "Sync at decimated rate": the cpack beat check at decim_sel=1, if_sel=1.
+# Two adc_phases so no config passes by strobe alignment.
+FRAMING_ADC_PHASE_DECIM = 9  # different residue mod 8 than FRAMING_ADC_PHASE
+
+for _pack_phase in (0, 1):
+    for _adc_phase in (FRAMING_ADC_PHASE, FRAMING_ADC_PHASE_DECIM):
+        _fr_dec_cfg = dict(
+            BASE_CONFIG,
+            if_sel=1,
+            adc_phase=_adc_phase,
+            pack_phase=_pack_phase,
+            decim_sel=1,
+        )
+        # Measured, not derived: decim_sel=1 adds DECIM_RATIO for every
+        # if_sel/pack_phase/adc_phase. The restart veto chain explains 7 of the 8.
+        _expect_offset = DELAY_OVERHEAD + DECIM_RATIO
+        testbench.test("period-framing").add_config(
+            name=f"sawtooth-ifsel1-decim1-pack{_pack_phase}-adc{_adc_phase}",
+            generics=dict(G_TB_CONFIG=encode(_fr_dec_cfg)),
+            pre_config=nco_checker_obj.pre_config_wrapper(),
+            post_check=nco_checker_obj.framing_post_check_wrapper(
+                a_cfg=_fr_dec_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=_expect_offset
+            ),
+        )
+
 # ------------------
 # dechirp (integration)
 # ------------------
@@ -343,10 +367,8 @@ for _if_sel in (0, 1):
 DECHIRP_SWEEP_LEN = 256
 DECHIRP_ECHO = 20
 DECHIRP_DLY = 4
-_dc_start, _dc_slope, _dc_len = chirp_ftw(
-    TB_BW_HZ, DECHIRP_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
-)
-assert _dc_len == DECHIRP_SWEEP_LEN
+_dc_len = DECHIRP_SWEEP_LEN
+_dc_start, _dc_slope = chirp_ftw(TB_BW_HZ, _dc_len, TB_FS_HZ)
 
 dechirp_checker_obj = dechirp_checker()
 for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
@@ -399,40 +421,45 @@ for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
 # triangle turnaround, not just a plain sawtooth. Expected valids per
 # o_dma_sync period window: 262/524 at decim_sel=0, 32/64 at decim_sel=1.
 DECIMATE_LEGS_LEN = 262
-_dl_start, _dl_slope, _dl_len = chirp_ftw(
-    TB_BW_HZ, DECIMATE_LEGS_LEN / TB_FS_HZ, TB_FS_HZ
-)
-assert _dl_len == DECIMATE_LEGS_LEN
+_dl_len = DECIMATE_LEGS_LEN
+_dl_start, _dl_slope = chirp_ftw(TB_BW_HZ, _dl_len, TB_FS_HZ)
 
-for _tri in (0, 1):
-    for _dsel in (0, 1):
-        _dl_cfg = dict(
-            ftw_start=_dl_start,
-            ftw_slope=_dl_slope,
-            chirp_len=_dl_len,
-            triangle_en=_tri,
-            # unused: the decimate-legs branch grades o_dma_sync windows and
-            # never arms the capture. decode() still needs the key.
-            capture_samples=0,
-            ftw_start_b=0,
-            ftw_slope_b=0,
-            chirp_len_b=0,
-            commit_at=0,
-            dechirp_dly=DECHIRP_DLY,
-            echo_delay=DECHIRP_ECHO,
-            if_sel=0,
-            adc_phase=0,
-            pack_phase=0,
-            decim_sel=_dsel,
-        )
-        testbench.test("decimate-legs").add_config(
-            name=f"{'triangle' if _tri else 'sawtooth'}-decim{_dsel}",
-            generics=dict(G_TB_CONFIG=encode(_dl_cfg)),
-            # dumps dds_init.txt AND HBF_16_*.txt into output_path - both
-            # G_DDS_INIT_FILE and G_DECIM_INIT_FILE resolve there, so without
-            # it the DDS ROM and the halfband taps come up empty.
-            pre_config=dechirp_checker_obj.pre_config_wrapper(),
-        )
+# Sweep chirp_len mod 8 (0, 1, 6, 7), the gap the restart absorbs; all give 32 per leg.
+DECIMATE_LEGS_LENS = (256, 257, 262, 263)
+
+for _legs_len in DECIMATE_LEGS_LENS:
+    _ll_len = _legs_len
+    _ll_start, _ll_slope = chirp_ftw(TB_BW_HZ, _ll_len, TB_FS_HZ)
+    for _tri in (0, 1):
+        for _dsel in (0, 1):
+            _dl_cfg = dict(
+                ftw_start=_ll_start,
+                ftw_slope=_ll_slope,
+                chirp_len=_ll_len,
+                triangle_en=_tri,
+                # unused: the decimate-legs branch grades o_dma_sync windows
+                # and never arms the capture. decode() still needs the key.
+                capture_samples=0,
+                ftw_start_b=0,
+                ftw_slope_b=0,
+                chirp_len_b=0,
+                commit_at=0,
+                dechirp_dly=DECHIRP_DLY,
+                echo_delay=DECHIRP_ECHO,
+                if_sel=0,
+                adc_phase=0,
+                pack_phase=0,
+                decim_sel=_dsel,
+            )
+            testbench.test("decimate-legs").add_config(
+                name=f"{'triangle' if _tri else 'sawtooth'}"
+                f"-decim{_dsel}-len{_ll_len}",
+                generics=dict(G_TB_CONFIG=encode(_dl_cfg)),
+                # dumps dds_init.txt AND HBF_16_*.txt into output_path - both
+                # G_DDS_INIT_FILE and G_DECIM_INIT_FILE resolve there, so
+                # without it the DDS ROM and the halfband taps come up empty.
+                pre_config=dechirp_checker_obj.pre_config_wrapper(),
+            )
 
 # decimate-chain (I5 3.4 "Chain bit-exact"): capture the SAME NCO+mixer IF
 # stream through the decimator twice - decim_sel=0 (passthrough) then live
@@ -474,6 +501,40 @@ for _tri in (0, 1):
         ),
     )
 
+
+# ramp-reset (I5 3.4): the only config with ramp_en and nco_en together, so the
+# only one where w_ramp_restart fires. Passthrough then decimated in one run, as decimate-chain.
+RAMP_RESET_K = DECIMATE_CHAIN_K  # reused, must match C_DECIMATE_CHAIN_K in the tb
+
+_ramp_cfg = dict(
+    ftw_start=_dl_start,
+    ftw_slope=_dl_slope,
+    chirp_len=_dl_len,
+    # Sawtooth only: the counter resets on the period tag, one leg here.
+    triangle_en=0,
+    # unused: the ramp-reset branch sizes its own two captures from
+    # chirp_len, same as decimate-chain. decode() still needs the key.
+    capture_samples=0,
+    ftw_start_b=0,
+    ftw_slope_b=0,
+    chirp_len_b=0,
+    commit_at=0,
+    dechirp_dly=DECHIRP_DLY,
+    echo_delay=DECHIRP_ECHO,
+    if_sel=0,
+    adc_phase=0,
+    pack_phase=0,
+    # unused: the ramp-reset branch drives DECIMATE_SEL itself
+    # (passthrough then live), same as decimate-chain.
+    decim_sel=0,
+)
+testbench.test("ramp-reset").add_config(
+    name="sawtooth",
+    generics=dict(G_TB_CONFIG=encode(_ramp_cfg)),
+    pre_config=dechirp_checker_obj.pre_config_wrapper(),
+    post_check=ramp_reset_post_check(chirp_len=_dl_len, k=RAMP_RESET_K),
+)
+
 # ============================================================
 # mixer_dechirp_tb
 # ============================================================
@@ -482,9 +543,8 @@ mixer_tb = lib.entity("mixer_dechirp_tb")
 mixer_test = mixer_tb.test("auto")
 
 MIXER_SWEEP_LEN = 512
-_mixer_ftw_start, _mixer_ftw_slope, _mixer_sweep_len = chirp_ftw(
-    TB_BW_HZ, MIXER_SWEEP_LEN / TB_FS_HZ, TB_FS_HZ
-)
+_mixer_sweep_len = MIXER_SWEEP_LEN
+_mixer_ftw_start, _mixer_ftw_slope = chirp_ftw(TB_BW_HZ, _mixer_sweep_len, TB_FS_HZ)
 MIXER_CAPTURE = 4 * MIXER_SWEEP_LEN + 4
 
 

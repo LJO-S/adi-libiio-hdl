@@ -126,9 +126,9 @@ def nco_reference(a_cfg: RadarConfig, a_n: int) -> np.ndarray:
     one cycle later, since that's exactly the kind of off-by-one guide 4.1
     warns about.
     """
-    ftw_start, ftw_slope, sweep_len = chirp_ftw(
-        a_cfg.CHIRP_BW_HZ, a_cfg.CHIRP_DUR_S, a_cfg.FS
-    )
+    # Same encoding as fabric_regs.register_image.
+    sweep_len = a_cfg.SWEEP_LEN
+    ftw_start, ftw_slope = chirp_ftw(a_cfg.CHIRP_BW_HZ, sweep_len, a_cfg.FS)
     return _accumulate_samples(ftw_start, ftw_slope, sweep_len, a_cfg.TRIANGLE_EN, a_n)
 
 
