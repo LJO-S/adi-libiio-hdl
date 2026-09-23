@@ -165,8 +165,8 @@ architecture bench of fmcw_core_tb is
     signal o_adc_enable_2 : std_logic;
     signal o_adc_enable_3 : std_logic;
     signal i_dac_valid_0  : std_logic;
-    signal i_dac_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal i_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal i_dac_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
+    signal i_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal o_dac_data_0   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal o_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal i_tdd_sync     : std_logic := '0';
@@ -312,8 +312,16 @@ begin
     begin
         if rising_edge(l_clk) then
             if i_dac_valid_0 = '1' then
-                tb_echo_re <= o_dac_data_0 & tb_echo_re(0 to C_ECHO_DEPTH - 2);
-                tb_echo_im <= o_dac_data_1 & tb_echo_im(0 to C_ECHO_DEPTH - 2);
+                if ( or (o_dac_data_0) = 'U') or ( or (o_dac_data_0) = 'X') then
+                    tb_echo_re <= std_logic_vector(to_unsigned(0, G_DATA_WIDTH)) & tb_echo_re(0 to C_ECHO_DEPTH - 2);
+                else
+                    tb_echo_re <= o_dac_data_0 & tb_echo_re(0 to C_ECHO_DEPTH - 2);
+                end if;
+                if ( or (o_dac_data_1) = 'U') or ( or (o_dac_data_1) = 'X') then
+                    tb_echo_im <= std_logic_vector(to_unsigned(0, G_DATA_WIDTH)) & tb_echo_im(0 to C_ECHO_DEPTH - 2);
+                else
+                    tb_echo_im <= o_dac_data_1 & tb_echo_im(0 to C_ECHO_DEPTH - 2);
+                end if;
             end if;
         end if;
     end process;
@@ -1028,6 +1036,13 @@ begin
             -- o_dma_sync / beat timing changes, which is the point.
             axi_write(x"2C", std_logic_vector(to_unsigned(
             integer'value(C_TB_CONFIG.if_sel), 32)));                        -- IF_SEL
+            -- DECIMATE_SEL from the config (guide 3.4 "Sync at decimated
+            -- rate"): live, not commit-latched, same as decimate-legs. With
+            -- it set, o_adc_valid is 8x sparser (the decimated stream), which
+            -- is exactly the case the cpack beat model + p_dma_sync_latch
+            -- stretch (tb_sync_check_en below) has never run against before.
+            axi_write(x"28", std_logic_vector(to_unsigned(
+            integer'value(C_TB_CONFIG.decim_sel), 32)));                     -- DECIMATE_SEL
             axi_write(x"04", x"0000_0000");                                  -- sawtooth, NCO off
             axi_write(x"20", x"0000_0001");                                  -- commit
             axi_write(x"04", std_logic_vector(to_unsigned(2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
@@ -1190,6 +1205,61 @@ begin
             tb_capture_en <= '1';
             wait until tb_capture_cnt = (C_DECIMATE_CHAIN_K + 1) * v_integer
             + (C_DECIMATE_CHAIN_K + 1) * v_dec_period;
+            tb_capture_en <= '0';
+        elsif run("ramp-reset") then
+            -- I5 3.4 "Ramp reset": CTRL_RAMP_EN and CTRL_NCO_EN together -
+            -- no earlier test writes both bits at once (every other ramp
+            -- check runs with nco_en=0, every NCO/decimate check runs with
+            -- ramp_en=0), so w_ramp_restart (nco_en AND the chirp_gen
+            -- period tag, fmcw_core.vhd ~223) has never actually fired in
+            -- simulation before this config. Guide 3.2's failure mode is a
+            -- REGISTERED instead of combinational w_ramp_value: it still
+            -- steps by 8 through the decimator (passes board step 7.1) and
+            -- only shows up as a wrong FABRIC_FRAME_TRIM in 7.2 - so this
+            -- checks the VALUE at the tag, not just the step size.
+            --
+            -- Same two-section capture shape as decimate-chain (passthrough
+            -- then live DECIMATE_SEL, one run), reusing _dl_*'s chirp_len =
+            -- 262 (not a multiple of 8, same irregular-gap restart) and
+            -- C_DECIMATE_CHAIN_K. The passthrough section is graded
+            -- directly by post_check (it IS the RTL region under test, and
+            -- the decimator never touches it); the decimated section is
+            -- hand-checked against decimate_chain_checker's golden model
+            -- rather than a "step 8 except at the tag" rule - the ramp
+            -- genuinely resets to 0 every leg (unlike decimate_reference's
+            -- own test_c, which ramps monotonically and never wraps), and
+            -- the un-cleared filter history leaves several samples of real
+            -- non-"+8" transient after every tag, not just one - see
+            -- run.py's ramp_reset_post_check for the measured shape of it.
+            tb_dechirp_mode <= '1';
+            axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
+            axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
+            axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
+            axi_write(x"28", x"0000_0000"); -- DECIMATE_SEL = 0 (passthrough first)
+            axi_write(x"2C", x"0000_0000"); -- IF_SEL = 0 (ramp_en outranks it anyway)
+            axi_write(x"04", x"0000_0000"); -- CTRL pre-commit: sawtooth, no triangle_en
+            axi_write(x"20", x"0000_0001"); -- COMMIT
+            axi_write(x"04", std_logic_vector(to_unsigned(1 + 2 + 4 + 32, 32))); -- RAMP_EN | NCO_EN | TX_SRC | SYNC_SRC
+
+            v_integer := integer'value(C_TB_CONFIG.chirp_len);
+
+            -- Phase 1: passthrough (raw ramp). Arm mid-period, same
+            -- discipline as decimate-chain, so row 0 is unmarked and the
+            -- first 0->1 edge in the o_dma_sync column is a whole boundary.
+            wait until rising_edge(o_dma_sync);
+            wait until falling_edge(o_dma_sync);
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = (C_DECIMATE_CHAIN_K + 1) * v_integer;
+            tb_capture_en <= '0';
+
+            -- Phase 2: decimated. DECIMATE_SEL is live, no COMMIT needed.
+            axi_write(x"28", x"0000_0001");
+            wait_clock(l_clk, 20);
+            wait until rising_edge(o_dma_sync);
+            wait until falling_edge(o_dma_sync);
+            tb_capture_en <= '1';
+            wait until tb_capture_cnt = (C_DECIMATE_CHAIN_K + 1) * v_integer
+            + (C_DECIMATE_CHAIN_K + 1) * (v_integer / 8);
             tb_capture_en <= '0';
         end if;
         test_runner_cleanup(runner);

@@ -134,8 +134,8 @@ architecture rtl of fmcw_core is
     signal r_mux_adc_data_1 : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal r_mux_adc_tag    : std_logic_vector(1 downto 0)                := (others => '0');
     signal r_mux_adc_valid  : std_logic                                   := '0';
-    signal r_final_adc_tag  : std_logic_vector(1 downto 0)                := (others => '0');
-    signal r_ramp_counter   : unsigned(31 downto 0)                       := (others => '0');
+    signal w_out_tag        : std_logic_vector(1 downto 0);
+    signal r_ramp_counter   : unsigned(31 downto 0) := (others => '0');
     signal w_ramp_restart   : std_logic;
     signal w_ramp_value     : unsigned(31 downto 0);
 
@@ -221,8 +221,10 @@ begin
     -- Registering a reset instead would put 0 on the sample AFTER the tag, i.e.
     -- the tagged sample would still hold the previous leg's last value
     w_ramp_restart <= r_nco_en and w_chirp_gen_data_out_valid and w_chirp_gen_data_out_tag(1);
-    w_ramp_value   <= (others => '0') when w_ramp_restart = '1' else
+    w_ramp_value   <= (others => '0') when (w_ramp_restart = '1') else
         r_ramp_counter;
+    w_out_tag <= w_decimated_if_data_tag_out when (r_decim_sel = '1') else
+        r_mux_adc_tag;
     -- Axi connections
     s_axi_rvalid  <= r_rvalid;
     s_axi_arready <= r_arready;
@@ -411,8 +413,7 @@ begin
             -- Default
             -- ---------------------------------------
             -- ADC
-            r_adc_valid     <= r_mux_adc_valid; -- r_adc_valid tracks whatever is really reaching o_adc_data
-            r_final_adc_tag <= r_mux_adc_tag;
+            r_adc_valid <= r_mux_adc_valid; -- r_adc_valid tracks whatever is really reaching o_adc_data
             -- IQ Ch 1
             o_adc_data_0   <= r_mux_adc_data_0;
             o_adc_data_1   <= r_mux_adc_data_1;
@@ -528,17 +529,16 @@ begin
             -- TDD Mux
             -- ---------------------------------------
             if (r_sync_src = '1') then
-                o_dma_sync <= r_final_adc_tag(1) or r_final_data_out_new_period;
+                o_dma_sync <= w_out_tag(1) or r_final_data_out_new_period;
             end if;
 
             -- ---------------------------------------
             -- Decimation select
             -- ---------------------------------------
             if (r_decim_sel = '1') then
-                o_adc_data_0    <= w_decimated_if_data_re_out;
-                o_adc_data_1    <= w_decimated_if_data_im_out;
-                r_adc_valid     <= w_decimated_if_data_valid_out;
-                r_final_adc_tag <= w_decimated_if_data_tag_out;
+                o_adc_data_0 <= w_decimated_if_data_re_out;
+                o_adc_data_1 <= w_decimated_if_data_im_out;
+                r_adc_valid  <= w_decimated_if_data_valid_out;
             end if;
         end if;
     end process p_main_lclk;
@@ -548,7 +548,7 @@ begin
     begin
         if rising_edge(l_clk) then
             -- Latch new period signal for DMA sync
-            r_final_data_out_new_period <= r_final_adc_tag(1) or r_final_data_out_new_period;
+            r_final_data_out_new_period <= w_out_tag(1) or r_final_data_out_new_period;
             -- Count ADC valids
             if (r_adc_valid = '1') and (r_final_data_out_new_period = '1') then
                 r_adc_valid_counter <= r_adc_valid_counter + 1;

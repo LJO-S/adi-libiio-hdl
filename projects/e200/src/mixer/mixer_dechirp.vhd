@@ -142,6 +142,6 @@ begin
         end if;
     end process p_msb_cutout;
     o_if_data_valid <= r_if_data_valid_out_slv(r_if_data_valid_out_slv'high);
-    o_if_data_tag   <= r_if_data_tag_out_array(r_if_data_tag_out_array'high);
+    o_if_data_tag   <= r_if_data_tag_out_array(r_if_data_tag_out_array'high) and r_if_data_valid_out_slv(r_if_data_valid_out_slv'high);
     -- ==========================================================================
 end architecture;

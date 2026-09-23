@@ -31,34 +31,34 @@ end entity complex_mult;
 
 architecture rtl of complex_mult is
 
-    signal r_ar    : signed(G_WIDTH_A - 1 downto 0);
-    signal r_ar_d1 : signed(G_WIDTH_A - 1 downto 0);
-    signal r_ar_d2 : signed(G_WIDTH_A - 1 downto 0);
+    signal r_ar    : signed(G_WIDTH_A - 1 downto 0) := (others => '0');
+    signal r_ar_d1 : signed(G_WIDTH_A - 1 downto 0) := (others => '0');
+    signal r_ar_d2 : signed(G_WIDTH_A - 1 downto 0) := (others => '0');
 
-    signal r_ai    : signed(G_WIDTH_A - 1 downto 0);
-    signal r_ai_d1 : signed(G_WIDTH_A - 1 downto 0);
-    signal r_ai_d2 : signed(G_WIDTH_A - 1 downto 0);
+    signal r_ai    : signed(G_WIDTH_A - 1 downto 0) := (others => '0');
+    signal r_ai_d1 : signed(G_WIDTH_A - 1 downto 0) := (others => '0');
+    signal r_ai_d2 : signed(G_WIDTH_A - 1 downto 0) := (others => '0');
 
-    signal r_br    : signed(G_WIDTH_B - 1 downto 0);
-    signal r_br_d1 : signed(G_WIDTH_B - 1 downto 0);
-    signal r_br_d2 : signed(G_WIDTH_B - 1 downto 0);
+    signal r_br    : signed(G_WIDTH_B - 1 downto 0) := (others => '0');
+    signal r_br_d1 : signed(G_WIDTH_B - 1 downto 0) := (others => '0');
+    signal r_br_d2 : signed(G_WIDTH_B - 1 downto 0) := (others => '0');
 
-    signal r_bi    : signed(G_WIDTH_B - 1 downto 0);
-    signal r_bi_d1 : signed(G_WIDTH_B - 1 downto 0);
-    signal r_bi_d2 : signed(G_WIDTH_B - 1 downto 0);
+    signal r_bi    : signed(G_WIDTH_B - 1 downto 0) := (others => '0');
+    signal r_bi_d1 : signed(G_WIDTH_B - 1 downto 0) := (others => '0');
+    signal r_bi_d2 : signed(G_WIDTH_B - 1 downto 0) := (others => '0');
 
-    signal r_add_common  : signed(G_WIDTH_A downto 0);
-    signal r_mult_common : signed(G_WIDTH_A + G_WIDTH_B downto 0);
-    signal r_common      : signed(G_WIDTH_A + G_WIDTH_B downto 0);
+    signal r_add_common  : signed(G_WIDTH_A downto 0)             := (others => '0');
+    signal r_mult_common : signed(G_WIDTH_A + G_WIDTH_B downto 0) := (others => '0');
+    signal r_common      : signed(G_WIDTH_A + G_WIDTH_B downto 0) := (others => '0');
 
-    signal r_add_re : signed(G_WIDTH_B downto 0);
-    signal r_add_im : signed(G_WIDTH_B downto 0);
+    signal r_add_re : signed(G_WIDTH_B downto 0) := (others => '0');
+    signal r_add_im : signed(G_WIDTH_B downto 0) := (others => '0');
 
-    signal r_mult_re : signed(G_WIDTH_A + G_WIDTH_B downto 0);
-    signal r_mult_im : signed(G_WIDTH_A + G_WIDTH_B downto 0);
+    signal r_mult_re : signed(G_WIDTH_A + G_WIDTH_B downto 0) := (others => '0');
+    signal r_mult_im : signed(G_WIDTH_A + G_WIDTH_B downto 0) := (others => '0');
 
-    signal r_pr : signed(G_WIDTH_A + G_WIDTH_B downto 0);
-    signal r_pi : signed(G_WIDTH_A + G_WIDTH_B downto 0);
+    signal r_pr : signed(G_WIDTH_A + G_WIDTH_B downto 0) := (others => '0');
+    signal r_pi : signed(G_WIDTH_A + G_WIDTH_B downto 0) := (others => '0');
 begin
     -- ===================================================================
     -- Canonical Representation
