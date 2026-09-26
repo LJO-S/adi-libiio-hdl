@@ -35,7 +35,11 @@ sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 from common.fabric_regs import chirp_ftw
 from nco_reference import nco_checker
 from mixer_reference import mixer_checker, dechirp_checker, DELAY_OVERHEAD
-from decimate_reference import decimate_chain_checker, DECIM_RATIO
+from decimate_reference import (
+    decimate_chain_checker,
+    halfband_decimate_checker,
+    DECIM_RATIO,
+)
 from ramp_reset_check import ramp_reset_post_check
 
 
@@ -535,6 +539,22 @@ testbench.test("ramp-reset").add_config(
     pre_config=dechirp_checker_obj.pre_config_wrapper(),
     post_check=ramp_reset_post_check(chirp_len=_dl_len, k=RAMP_RESET_K),
 )
+
+# ============================================================
+# halfband_decimate_tb
+# ============================================================
+# Standalone cascade at full rate (valid every clock), data + tag bit-exact vs decimate_golden.
+# restart-*: restarts at every mod-8 residue; restart-short also packs them at the minimum leg.
+hb_checker_obj = halfband_decimate_checker()
+hb_tb = lib.entity("halfband_decimate_tb")
+for _kind in ("random", "square", "dc", "restart-random", "restart-short"):
+    _stim = hb_checker_obj.stimulus(_kind, 4096)
+    hb_tb.test("auto").add_config(
+        name=_kind,
+        generics=dict(G_DATA_WIDTH=16, G_COEFF_WIDTH=16, G_INIT_FILE="HBF_16"),
+        pre_config=hb_checker_obj.pre_config_wrapper(_stim),
+        post_check=hb_checker_obj.post_check_wrapper(_stim),
+    )
 
 # ============================================================
 # mixer_dechirp_tb

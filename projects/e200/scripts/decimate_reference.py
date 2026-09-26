@@ -390,6 +390,129 @@ class decimate_chain_checker:
         return post_check
 
 
+class halfband_decimate_checker:
+    """VUnit pre_config/post_check for the standalone tb_halfband_decimate
+    (G3.4 "per stage and as the cascade"). The tb drives valid on EVERY clock,
+    the tightest spacing the stage pipeline sees - tb_fmcw_core only ever
+    drives 1 valid in 16.
+
+    input_data.txt rows are "<data> <tag>", output_data.txt rows are
+    "<o_data> <o_tag>". Tag bit0 is the restart; the whole 2-bit value rides
+    the tag lane, so a restart tagged 3 must come out tagged 3.
+
+    The tb stops the moment the input file ends, so the last outputs are
+    still in the pipeline. The stimulus therefore gets FLUSH zeros appended,
+    decimate_golden sees the same padded input, and the check is: the capture
+    is an exact prefix of the model (data AND tag), long enough to cover every
+    output that depends on a real (non-flush) sample.
+    """
+
+    FLUSH = 256
+    MIN_LEG = 8  # shortest leg that still yields one output per restart at stage 3
+
+    def __init__(self, a_seed: int = 42):
+        self.rng = np.random.default_rng(a_seed)
+
+    def stimulus(self, a_kind: str, a_n: int) -> tuple[np.ndarray, np.ndarray]:
+        """(data, tag) per input sample."""
+        tag = np.zeros(a_n, dtype=np.int64)
+        if a_kind == "random":
+            x = self.rng.integers(INT16_MIN, INT16_MAX + 1, size=a_n, dtype=np.int64)
+        elif a_kind == "square":
+            # Full-scale square: the Gibbs overshoot drives every stage into its clip.
+            x = np.where((np.arange(a_n) // 64) % 2 == 0, INT16_MAX, INT16_MIN).astype(np.int64)
+        elif a_kind == "dc":
+            x = np.concatenate(
+                [np.full(a_n // 2, INT16_MAX), np.full(a_n - a_n // 2, INT16_MIN)]
+            ).astype(np.int64)
+        elif a_kind in ("restart-random", "restart-short"):
+            x = self.rng.integers(INT16_MIN, INT16_MAX + 1, size=a_n, dtype=np.int64)
+            if a_kind == "restart-random":
+                # Arbitrary legs, every mod-8 residue likely, plus a few long ones.
+                legs = self.rng.integers(self.MIN_LEG, 300, size=a_n)
+            else:
+                # Shortest legs, cycling through all 8 residues mod 8.
+                legs = np.resize(np.arange(self.MIN_LEG, self.MIN_LEG + 8), a_n)
+            starts = np.cumsum(np.concatenate([[0], legs]))
+            starts = starts[starts < a_n]
+            # Mix leg-only (1) and period+leg (3) tags so the full 2-bit value is checked.
+            tag[starts] = self.rng.choice([1, 3], size=len(starts))
+        else:
+            raise ValueError(f"unknown stimulus {a_kind}")
+        return x, tag
+
+    def _padded(self, a_stim):
+        x, tag = a_stim
+        pad = np.zeros(self.FLUSH, dtype=np.int64)
+        return np.concatenate([x, pad]), np.concatenate([tag, pad])
+
+    def pre_config_wrapper(self, a_stim):
+        x, tag = self._padded(a_stim)
+
+        def pre_config(output_path: str) -> bool:
+            dump_coeffs(output_path)
+            with open(Path(output_path) / "input_data.txt", "w") as f:
+                for v, t in zip(x, tag):
+                    f.write(f"{int(v) & 0xFFFF:016b} {int(t):02b}\n")
+            return True
+
+        return pre_config
+
+    def post_check_wrapper(self, a_stim):
+        x, tag = self._padded(a_stim)
+        # Outputs from real samples only; restarts veto samples, so this is < len // 8.
+        n_real = len(
+            decimate_golden(a_stim[0], load_taps(), list(np.flatnonzero(a_stim[1] & 1)))[0]
+        )
+
+        def post_check(output_path: str) -> bool:
+            act, act_tag = [], []
+            with open(Path(output_path) / "output_data.txt") as f:
+                for line in f:
+                    parts = line.split()
+                    if parts:
+                        act.append(_from_bin(parts[0]))
+                        act_tag.append(int(parts[1], 2))
+            act, act_tag = np.array(act, dtype=np.int64), np.array(act_tag, dtype=np.int64)
+
+            restarts = np.flatnonzero(tag & 1)
+            ref, ref_tag_idx = decimate_golden(x, load_taps(), list(restarts))
+            ref = ref.astype(np.int64)
+            if len(ref_tag_idx) != len(restarts):
+                print(
+                    f"halfband_decimate: stimulus bug, {len(restarts)} restarts but "
+                    f"{len(ref_tag_idx)} tagged model outputs (leg shorter than {self.MIN_LEG}?)"
+                )
+                return False
+            ref_tag = np.zeros(len(ref), dtype=np.int64)
+            ref_tag[ref_tag_idx] = tag[restarts]
+
+            if len(act) < n_real:
+                print(f"halfband_decimate: {len(act)} outputs, need >= {n_real}")
+                return False
+            if len(act) > len(ref):
+                print(f"halfband_decimate: {len(act)} outputs, model only has {len(ref)}")
+                return False
+            ok = True
+            for name, a, r in (("data", act, ref), ("tag", act_tag, ref_tag)):
+                bad = np.flatnonzero(a != r[: len(a)])
+                if len(bad):
+                    i = int(bad[0])
+                    print(
+                        f"halfband_decimate: {name} {len(bad)}/{len(a)} mismatches, "
+                        f"first at {i}: rtl {a[i]} vs model {r[i]}"
+                    )
+                    ok = False
+            if ok:
+                print(
+                    f"halfband_decimate: {len(act)} outputs bit-exact, "
+                    f"{int(np.count_nonzero(act_tag))} tags"
+                )
+            return ok
+
+        return post_check
+
+
 # ---------------------------------------------------------------------------
 # Offline tests (guide 5), plain asserts, no board.
 

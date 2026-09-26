@@ -11,7 +11,7 @@ entity halfband_decimate_stage is
         G_COEFF_WIDTH    : natural := 16;
         G_NUM_TAPS_UPPER : natural := 14;
         G_NUM_TAPS_LOWER : natural := 6;
-        G_INIT_FILE      : string  := "/mnt/tools/projects/sdr/antsdr/antsdr-fmcw-radar/firmware/plutosdr-fw/hdl/projects/e200/src/decimate/HBF_16_2.txt"
+        G_INIT_FILE      : string
     );
     port (
         clk : in std_logic;
@@ -65,6 +65,7 @@ architecture rtl of halfband_decimate_stage is
     signal coefficient_memory                       : t_array_slv(0 to (G_NUM_TAPS_UPPER/2) - 1)(G_COEFF_WIDTH - 1 downto 0)                           := init_ram_from_file;
     signal r_data_upper                             : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
     signal r_data_lower                             : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
+    signal r_data_lower_d1                          : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
     signal r_sel                                    : std_logic                                                                                        := '0';
     signal r_valid                                  : std_logic                                                                                        := '0';
     signal r_prod                                   : t_array_slv(0 to (G_NUM_TAPS_UPPER/2) - 1)(G_DATA_WIDTH + G_COEFF_WIDTH - 1 downto 0)            := (others => (others => '0'));
@@ -120,28 +121,26 @@ begin
         end if;
     end process p_register_input;
     -- ================================================================
+    -- Note: this implements a Transposed filter
     p_mac_and_delay_line_upper : process (clk)
         variable v_result : signed(G_DATA_WIDTH + G_COEFF_WIDTH - 1 downto 0) := (others => '0');
     begin
         if rising_edge(clk) then
-            -- Note: this implements a Transposed filter
+            ------------------
+            -- Multiply, one per symmetric pair
+            ------------------
             if (r_valid = '1') then
-                ------------------
-                -- Multiply, one per symmetric pair
-                ------------------
                 for tap in 0 to (G_NUM_TAPS_UPPER/2) - 1 loop
                     r_prod(tap) <= std_logic_vector(signed(coefficient_memory(tap)) * signed(r_data_upper));
                 end loop;
-                -- LOWER stays on r_valid, since the next input overwrites r_data_lower. PIPE 0 now reads it two
-                -- clocks after the shift, which is safe: r_valid never fires on consecutive clocks.
-                r_delay_line_lower <= r_data_lower & r_delay_line_lower(r_delay_line_lower'low to r_delay_line_lower'high - 1);
+                r_data_lower_d1 <= r_data_lower;
             end if;
             r_valid_d1 <= r_valid;
             r_tag_d1   <= r_tag;
+            ------------------
+            -- Accumulate delay line, each product feeding two taps
+            ------------------
             if (r_valid_d1 = '1') then
-                ------------------
-                -- Accumulate delay line, each product feeding two taps
-                ------------------
                 for tap in 0 to (G_NUM_TAPS_UPPER/2) - 1 loop
                     v_result := signed(r_prod(tap));
                     if (tap = 0) then
@@ -152,6 +151,7 @@ begin
                         r_delay_line_upper(r_delay_line_upper'high - tap) <= std_logic_vector(resize(signed(r_delay_line_upper(r_delay_line_upper'high - tap - 1)) + v_result, r_delay_line_upper(0)'length));
                     end if;
                 end loop;
+                r_delay_line_lower <= r_data_lower_d1 & r_delay_line_lower(r_delay_line_lower'low to r_delay_line_lower'high - 1);
             end if;
             r_dlyline_valid <= r_valid_d1;
             r_dlyline_tag   <= r_tag_d1;
