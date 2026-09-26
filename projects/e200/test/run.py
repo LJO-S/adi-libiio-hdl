@@ -343,9 +343,10 @@ for _pack_phase in (0, 1):
             pack_phase=_pack_phase,
             decim_sel=1,
         )
-        # Measured, not derived: decim_sel=1 adds DECIM_RATIO for every
-        # if_sel/pack_phase/adc_phase. The restart veto chain explains 7 of the 8.
-        _expect_offset = DELAY_OVERHEAD + DECIM_RATIO
+        # Measured, not derived: decim_sel=1 adds DECIM_RATIO rows (the restart veto chain
+        # explains 7 of the 8). Rows are DAC strobes, 16 l_clk apart, and the 3 product-register
+        # clocks (one per stage) push the sync across one more row at adc_phase 9 but not at 5.
+        _expect_offset = DELAY_OVERHEAD + DECIM_RATIO + (_adc_phase == FRAMING_ADC_PHASE_DECIM)
         testbench.test("period-framing").add_config(
             name=f"sawtooth-ifsel1-decim1-pack{_pack_phase}-adc{_adc_phase}",
             generics=dict(G_TB_CONFIG=encode(_fr_dec_cfg)),
