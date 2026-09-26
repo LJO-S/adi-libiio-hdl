@@ -130,5 +130,6 @@ set_false_path -to [get_cells -hier -filter {name =~ *r_cfg_triangle_en_pending*
 # no setup/hold closure, but set_false_path let synthesis/route ignore it entirely -
 # use datapath_only instead so it is still bounded to one destination-clock period.
 set_max_delay -datapath_only \
+    -from [get_cells -hier -filter {name =~ */r_dechirp_dly_reg*}] \
     -to [get_cells -hier -filter {name =~ *mixer_dechirp_inst*r_delay_reg*}] \
     [get_property PERIOD [get_clocks -of_objects [get_cells -hier -filter {name =~ *mixer_dechirp_inst*r_delay_reg*}]]]
