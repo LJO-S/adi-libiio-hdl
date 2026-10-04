@@ -7,7 +7,8 @@ entity fmcw_core is
         G_DATA_WIDTH      : natural := 16;
         G_DDS_INIT_FILE   : string;
         G_DECIM_INIT_FILE : string  := "HBF_16"; -- src/decimate/HBF_16_{0,1,2}.txt
-        G_MAX_DELAY       : natural := 128
+        G_MAX_DELAY       : natural := 128;
+        G_SRC_HASH        : string  := "none" -- unused: md5 of src/, keys the Vivado IP cache (system_bd.tcl)
     );
     port (
         l_clk : in std_logic; -- axi_ad9361 l_clk

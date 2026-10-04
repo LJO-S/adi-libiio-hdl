@@ -299,6 +299,15 @@ create_bd_cell -type module -reference fmcw_core fmcw_core_0
 # generics have no default, so a missing set_property still fails loudly.
 set_property CONFIG.G_DDS_INIT_FILE $ad_hdl_dir/projects/e200/src/nco/dds/dds_init.txt [get_bd_cells fmcw_core_0]
 set_property CONFIG.G_DECIM_INIT_FILE $ad_hdl_dir/projects/e200/src/decimate/HBF_16 [get_bd_cells fmcw_core_0]
+# The IP cache keys a module reference on its generics and top file only, so an edit
+# below fmcw_core.vhd silently reused a stale netlist (2026-09-28 build). Hash every
+# source and ROM file into an unused generic: any edit gives a new cache key.
+set fmcw_src_files [lsort [concat \
+    [find_files $ad_hdl_dir/projects/e200/src/ "*.vhd"] \
+    [find_files $ad_hdl_dir/projects/e200/src/ "*.txt"]]]
+set fmcw_src_hash [lindex [exec cat {*}$fmcw_src_files | md5sum] 0]
+set_property CONFIG.G_SRC_HASH $fmcw_src_hash [get_bd_cells fmcw_core_0]
+puts "fmcw_core G_SRC_HASH = $fmcw_src_hash ([llength $fmcw_src_files] files)"
 # -----------------------------------------------------------------------
 
 # connections
