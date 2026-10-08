@@ -35,7 +35,11 @@ sys.path.append(str((Path(__file__).parent / ".." / "scripts").resolve()))
 from common.fabric_regs import chirp_ftw
 from nco_reference import nco_checker
 from mixer_reference import mixer_checker, dechirp_checker, DELAY_OVERHEAD
-from decimate_reference import decimate_chain_checker, DECIM_RATIO
+from decimate_reference import (
+    decimate_chain_checker,
+    halfband_decimate_checker,
+    DECIM_RATIO,
+)
 from ramp_reset_check import ramp_reset_post_check
 
 
@@ -343,9 +347,10 @@ for _pack_phase in (0, 1):
             pack_phase=_pack_phase,
             decim_sel=1,
         )
-        # Measured, not derived: decim_sel=1 adds DECIM_RATIO for every
-        # if_sel/pack_phase/adc_phase. The restart veto chain explains 7 of the 8.
-        _expect_offset = DELAY_OVERHEAD + DECIM_RATIO
+        # Measured, not derived: decim_sel=1 adds DECIM_RATIO rows (the restart veto chain
+        # explains 7 of the 8). Rows are DAC strobes, 16 l_clk apart, and the 3 product-register
+        # clocks (one per stage) push the sync across one more row at adc_phase 9 but not at 5.
+        _expect_offset = DELAY_OVERHEAD + DECIM_RATIO + (_adc_phase == FRAMING_ADC_PHASE_DECIM)
         testbench.test("period-framing").add_config(
             name=f"sawtooth-ifsel1-decim1-pack{_pack_phase}-adc{_adc_phase}",
             generics=dict(G_TB_CONFIG=encode(_fr_dec_cfg)),
@@ -534,6 +539,22 @@ testbench.test("ramp-reset").add_config(
     pre_config=dechirp_checker_obj.pre_config_wrapper(),
     post_check=ramp_reset_post_check(chirp_len=_dl_len, k=RAMP_RESET_K),
 )
+
+# ============================================================
+# halfband_decimate_tb
+# ============================================================
+# Standalone cascade at full rate (valid every clock), data + tag bit-exact vs decimate_golden.
+# restart-*: restarts at every mod-8 residue; restart-short also packs them at the minimum leg.
+hb_checker_obj = halfband_decimate_checker()
+hb_tb = lib.entity("halfband_decimate_tb")
+for _kind in ("random", "square", "dc", "restart-random", "restart-short"):
+    _stim = hb_checker_obj.stimulus(_kind, 4096)
+    hb_tb.test("auto").add_config(
+        name=_kind,
+        generics=dict(G_DATA_WIDTH=16, G_COEFF_WIDTH=16, G_INIT_FILE="HBF_16"),
+        pre_config=hb_checker_obj.pre_config_wrapper(_stim),
+        post_check=hb_checker_obj.post_check_wrapper(_stim),
+    )
 
 # ============================================================
 # mixer_dechirp_tb

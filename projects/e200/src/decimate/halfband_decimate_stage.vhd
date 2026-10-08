@@ -9,8 +9,8 @@ entity halfband_decimate_stage is
     generic (
         G_DATA_WIDTH     : natural := 16;
         G_COEFF_WIDTH    : natural := 16;
-        G_NUM_TAPS_UPPER : natural := 8;
-        G_NUM_TAPS_LOWER : natural := 2;
+        G_NUM_TAPS_UPPER : natural := 14;
+        G_NUM_TAPS_LOWER : natural := 6;
         G_INIT_FILE      : string
     );
     port (
@@ -65,8 +65,12 @@ architecture rtl of halfband_decimate_stage is
     signal coefficient_memory                       : t_array_slv(0 to (G_NUM_TAPS_UPPER/2) - 1)(G_COEFF_WIDTH - 1 downto 0)                           := init_ram_from_file;
     signal r_data_upper                             : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
     signal r_data_lower                             : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
+    signal r_data_lower_d1                          : std_logic_vector(G_DATA_WIDTH - 1 downto 0)                                                      := (others => '0');
     signal r_sel                                    : std_logic                                                                                        := '0';
     signal r_valid                                  : std_logic                                                                                        := '0';
+    signal r_prod                                   : t_array_slv(0 to (G_NUM_TAPS_UPPER/2) - 1)(G_DATA_WIDTH + G_COEFF_WIDTH - 1 downto 0)            := (others => (others => '0'));
+    signal r_valid_d1                               : std_logic                                                                                        := '0';
+    signal r_tag_d1                                 : std_logic_vector(1 downto 0)                                                                     := (others => '0');
     signal r_delay_line_upper                       : t_array_slv(0 to G_NUM_TAPS_UPPER - 1)(G_DATA_WIDTH + G_COEFF_WIDTH + C_BIT_GROWTH - 1 downto 0) := (others => (others => '0'));
     signal r_delay_line_lower                       : t_array_slv(0 to G_NUM_TAPS_LOWER)(G_DATA_WIDTH - 1 downto 0)                                    := (others => (others => '0'));
     signal r_dlyline_valid                          : std_logic                                                                                        := '0';
@@ -81,6 +85,10 @@ architecture rtl of halfband_decimate_stage is
     signal r_tag_pending                            : std_logic_vector(1 downto 0)                                                                     := (others => '0');
     signal r_postproc_tag                           : std_logic_vector(1 downto 0)                                                                     := (others => '0');
     signal r_postproc_tag_d1, r_postproc_tag_d2     : std_logic_vector(1 downto 0)                                                                     := (others => '0');
+
+    -- Chain adds in fabric: a DSP48 has no product output, so absorbing them duplicates every shared multiplier.
+    attribute use_dsp                       : string;
+    attribute use_dsp of r_delay_line_upper : signal is "no";
 begin
     -- ================================================================
     -- Combinatorial r_data_lower_d2
@@ -113,20 +121,28 @@ begin
         end if;
     end process p_register_input;
     -- ================================================================
+    -- Note: this implements a Transposed filter
     p_mac_and_delay_line_upper : process (clk)
         variable v_result : signed(G_DATA_WIDTH + G_COEFF_WIDTH - 1 downto 0) := (others => '0');
     begin
         if rising_edge(clk) then
-            -- Note: this implements a Transposed filter
+            ------------------
+            -- Multiply, one per symmetric pair
+            ------------------
             if (r_valid = '1') then
-                ------------------
-                -- MAC & Delay Line
-                ------------------
-                -- UPPER
                 for tap in 0 to (G_NUM_TAPS_UPPER/2) - 1 loop
-                    -- Multiply
-                    v_result := signed(coefficient_memory(tap)) * signed(r_data_upper);
-                    -- Accumulate delay line
+                    r_prod(tap) <= std_logic_vector(signed(coefficient_memory(tap)) * signed(r_data_upper));
+                end loop;
+                r_data_lower_d1 <= r_data_lower;
+            end if;
+            r_valid_d1 <= r_valid;
+            r_tag_d1   <= r_tag;
+            ------------------
+            -- Accumulate delay line, each product feeding two taps
+            ------------------
+            if (r_valid_d1 = '1') then
+                for tap in 0 to (G_NUM_TAPS_UPPER/2) - 1 loop
+                    v_result := signed(r_prod(tap));
                     if (tap = 0) then
                         r_delay_line_upper(tap)                     <= std_logic_vector(resize(v_result, r_delay_line_upper(0)'length));
                         r_delay_line_upper(r_delay_line_upper'high) <= std_logic_vector(resize(signed(r_delay_line_upper(r_delay_line_upper'high - 1)) + v_result, r_delay_line_upper(0)'length));
@@ -135,11 +151,10 @@ begin
                         r_delay_line_upper(r_delay_line_upper'high - tap) <= std_logic_vector(resize(signed(r_delay_line_upper(r_delay_line_upper'high - tap - 1)) + v_result, r_delay_line_upper(0)'length));
                     end if;
                 end loop;
-                -- LOWER
-                r_delay_line_lower <= r_data_lower & r_delay_line_lower(r_delay_line_lower'low to r_delay_line_lower'high - 1);
+                r_delay_line_lower <= r_data_lower_d1 & r_delay_line_lower(r_delay_line_lower'low to r_delay_line_lower'high - 1);
             end if;
-            r_dlyline_valid <= r_valid;
-            r_dlyline_tag   <= r_tag;
+            r_dlyline_valid <= r_valid_d1;
+            r_dlyline_tag   <= r_tag_d1;
         end if;
     end process p_mac_and_delay_line_upper;
     -- ================================================================
