@@ -391,6 +391,12 @@ ad_connect fmcw_core_0/i_dac_enable_0 axi_ad9361/dac_enable_i0
 #-------------
 ad_connect fmcw_core_0/o_dma_sync axi_ad9361_adc_dma/sync
 
+#-------------
+# TX SWITCH (J30)
+#-------------
+create_bd_port -dir O tx_sel
+ad_connect fmcw_core_0/o_tx_sel tx_sel
+
 # -----------------------------------------------------------------------
 
 ad_connect axi_ad9361/l_clk cpack/clk

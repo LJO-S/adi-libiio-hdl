@@ -191,6 +191,7 @@ BASE_CONFIG = dict(
     ftw_slope=_base_ftw_slope,
     chirp_len=_base_sweep_len,
     triangle_en=0,
+    tdm_en=0,
     capture_samples=8 * _base_sweep_len + 4,
     **COMMIT_KEYS_UNUSED,
 )
@@ -208,6 +209,7 @@ for name, triangle_en in [("sawtooth", 0), ("triangle", 1)]:
         ftw_slope=ftw_slope,
         chirp_len=sweep_len,
         triangle_en=triangle_en,
+        tdm_en=0,
         # More than one period, so the wraparound (and for triangle, the
         # leg turnaround too) is actually exercised, not just the first
         # sweep from a clean reset.
@@ -257,6 +259,7 @@ commit_cfg = dict(
     ftw_slope=_base_ftw_slope,
     chirp_len=_base_sweep_len,
     triangle_en=0,
+    tdm_en=0,
     capture_samples=CA_CAPTURE,
     ftw_start_b=_ca_b_start,
     ftw_slope_b=_ca_b_slope,
@@ -310,55 +313,61 @@ testbench.test("commit-atomicity").add_config(
 # The stretched o_dma_sync must overlap a beat in every one of them.
 FRAMING_ADC_PHASE = 5  # < C_ADC_VALID_PERIOD (16) in the tb
 
-for _if_sel in (0, 1):
-    for _pack_phase in (0, 1):
-        _fr_cfg = dict(
-            BASE_CONFIG,
-            if_sel=_if_sel,
-            adc_phase=FRAMING_ADC_PHASE,
-            pack_phase=_pack_phase,
-        )
-        # if_sel=1 reads o_dma_sync's trigger off the dechirped/decimated
-        # tag (fmcw_core p_main_lclk, guide 3.2), which has been through
-        # mixer_dechirp's own DELAY_OVERHEAD (its docstring: 1 shift-in + 1
-        # output register) - if_sel=0 uses the raw NCO tag directly, offset
-        # 0. Measured on hardware/sim as a clean, pack_phase-independent
-        # constant, matching DELAY_OVERHEAD exactly.
-        _expect_offset = DELAY_OVERHEAD if _if_sel else 0
-        testbench.test("period-framing").add_config(
-            name=f"sawtooth-ifsel{_if_sel}-pack{_pack_phase}",
-            generics=dict(G_TB_CONFIG=encode(_fr_cfg)),
-            pre_config=nco_checker_obj.pre_config_wrapper(),
-            post_check=nco_checker_obj.framing_post_check_wrapper(
-                a_cfg=_fr_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=_expect_offset
-            ),
-        )
+for _tdm in (0, 1):
+    for _if_sel in (0, 1):
+        for _pack_phase in (0, 1):
+            _fr_cfg = dict(
+                BASE_CONFIG,
+                tdm_en=_tdm,
+                if_sel=_if_sel,
+                adc_phase=FRAMING_ADC_PHASE,
+                pack_phase=_pack_phase,
+            )
+            # if_sel=1 reads o_dma_sync's trigger off the dechirped/decimated
+            # tag (fmcw_core p_main_lclk, guide 3.2), which has been through
+            # mixer_dechirp's own DELAY_OVERHEAD (its docstring: 1 shift-in + 1
+            # output register) - if_sel=0 uses the raw NCO tag directly, offset
+            # 0. Measured on hardware/sim as a clean, pack_phase-independent
+            # constant, matching DELAY_OVERHEAD exactly.
+            _expect_offset = DELAY_OVERHEAD if _if_sel else 0
+            testbench.test("period-framing").add_config(
+                name=f"{'tdm' if _tdm else 'sawtooth'}-ifsel{_if_sel}-pack{_pack_phase}",
+                generics=dict(G_TB_CONFIG=encode(_fr_cfg)),
+                pre_config=nco_checker_obj.pre_config_wrapper(),
+                post_check=nco_checker_obj.framing_post_check_wrapper(
+                    a_cfg=_fr_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=_expect_offset
+                ),
+            )
 
 # I5 3.4 "Sync at decimated rate": the cpack beat check at decim_sel=1, if_sel=1.
 # Two adc_phases so no config passes by strobe alignment.
 FRAMING_ADC_PHASE_DECIM = 9  # different residue mod 8 than FRAMING_ADC_PHASE
 
-for _pack_phase in (0, 1):
-    for _adc_phase in (FRAMING_ADC_PHASE, FRAMING_ADC_PHASE_DECIM):
-        _fr_dec_cfg = dict(
-            BASE_CONFIG,
-            if_sel=1,
-            adc_phase=_adc_phase,
-            pack_phase=_pack_phase,
-            decim_sel=1,
-        )
-        # Measured, not derived: decim_sel=1 adds DECIM_RATIO rows (the restart veto chain
-        # explains 7 of the 8). Rows are DAC strobes, 16 l_clk apart, and the 3 product-register
-        # clocks (one per stage) push the sync across one more row at adc_phase 9 but not at 5.
-        _expect_offset = DELAY_OVERHEAD + DECIM_RATIO + (_adc_phase == FRAMING_ADC_PHASE_DECIM)
-        testbench.test("period-framing").add_config(
-            name=f"sawtooth-ifsel1-decim1-pack{_pack_phase}-adc{_adc_phase}",
-            generics=dict(G_TB_CONFIG=encode(_fr_dec_cfg)),
-            pre_config=nco_checker_obj.pre_config_wrapper(),
-            post_check=nco_checker_obj.framing_post_check_wrapper(
-                a_cfg=_fr_dec_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=_expect_offset
-            ),
-        )
+for _tdm in (0, 1):
+    for _pack_phase in (0, 1):
+        for _adc_phase in (FRAMING_ADC_PHASE, FRAMING_ADC_PHASE_DECIM):
+            _fr_dec_cfg = dict(
+                BASE_CONFIG,
+                tdm_en=_tdm,
+                if_sel=1,
+                adc_phase=_adc_phase,
+                pack_phase=_pack_phase,
+                decim_sel=1,
+            )
+            # Measured, not derived: decim_sel=1 adds DECIM_RATIO rows (the restart veto chain
+            # explains 7 of the 8). Rows are DAC strobes, 16 l_clk apart, and the 3 product-register
+            # clocks (one per stage) push the sync across one more row at adc_phase 9 but not at 5.
+            _expect_offset = (
+                DELAY_OVERHEAD + DECIM_RATIO + (_adc_phase == FRAMING_ADC_PHASE_DECIM)
+            )
+            testbench.test("period-framing").add_config(
+                name=f"{'tdm' if _tdm else 'sawtooth'}-ifsel1-decim1-pack{_pack_phase}-adc{_adc_phase}",
+                generics=dict(G_TB_CONFIG=encode(_fr_dec_cfg)),
+                pre_config=nco_checker_obj.pre_config_wrapper(),
+                post_check=nco_checker_obj.framing_post_check_wrapper(
+                    a_cfg=_fr_dec_cfg, a_fs_hz=TB_FS_HZ, a_expect_offset=_expect_offset
+                ),
+            )
 
 # ------------------
 # dechirp (integration)
@@ -386,6 +395,7 @@ for _name, _tri, _caps in [("sawtooth", 0, 4), ("triangle", 1, 8)]:
         ftw_slope=_dc_slope,
         chirp_len=_dc_len,
         triangle_en=_tri,
+        tdm_en=0,
         capture_samples=_caps_n,
         ftw_start_b=0,
         ftw_slope_b=0,
@@ -435,13 +445,14 @@ DECIMATE_LEGS_LENS = (256, 257, 262, 263)
 for _legs_len in DECIMATE_LEGS_LENS:
     _ll_len = _legs_len
     _ll_start, _ll_slope = chirp_ftw(TB_BW_HZ, _ll_len, TB_FS_HZ)
-    for _tri in (0, 1):
+    for _mode, _tri, _tdm in (("sawtooth", 0, 0), ("triangle", 1, 0), ("tdm", 0, 1)):
         for _dsel in (0, 1):
             _dl_cfg = dict(
                 ftw_start=_ll_start,
                 ftw_slope=_ll_slope,
                 chirp_len=_ll_len,
                 triangle_en=_tri,
+                tdm_en=_tdm,
                 # unused: the decimate-legs branch grades o_dma_sync windows
                 # and never arms the capture. decode() still needs the key.
                 capture_samples=0,
@@ -457,8 +468,7 @@ for _legs_len in DECIMATE_LEGS_LENS:
                 decim_sel=_dsel,
             )
             testbench.test("decimate-legs").add_config(
-                name=f"{'triangle' if _tri else 'sawtooth'}"
-                f"-decim{_dsel}-len{_ll_len}",
+                name=f"{_mode}-decim{_dsel}-len{_ll_len}",
                 generics=dict(G_TB_CONFIG=encode(_dl_cfg)),
                 # dumps dds_init.txt AND HBF_16_*.txt into output_path - both
                 # G_DDS_INIT_FILE and G_DECIM_INIT_FILE resolve there, so
@@ -483,6 +493,7 @@ for _tri in (0, 1):
         ftw_slope=_dl_slope,
         chirp_len=_dl_len,
         triangle_en=_tri,
+        tdm_en=0,
         # unused: the decimate-chain branch sizes its own two captures from
         # chirp_len / triangle_en. decode() still needs the key.
         capture_samples=0,
@@ -517,6 +528,7 @@ _ramp_cfg = dict(
     chirp_len=_dl_len,
     # Sawtooth only: the counter resets on the period tag, one leg here.
     triangle_en=0,
+    tdm_en=0,
     # unused: the ramp-reset branch sizes its own two captures from
     # chirp_len, same as decimate-chain. decode() still needs the key.
     capture_samples=0,

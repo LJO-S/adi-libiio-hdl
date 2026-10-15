@@ -48,7 +48,6 @@ add wave -noupdate -group TB /fmcw_core_tb/o_dac_data_1
 add wave -noupdate -group TB /fmcw_core_tb/i_tdd_sync
 add wave -noupdate -group TB /fmcw_core_tb/o_dma_sync
 add wave -noupdate -group TB /fmcw_core_tb/tb_lclk_divider
-add wave -noupdate -group TB /fmcw_core_tb/tb_dac_valid
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/l_clk
 add wave -noupdate -expand -group FMCW_CORE -radix hexadecimal /fmcw_core_tb/fmcw_core_inst/s_axi_aclk
 add wave -noupdate -expand -group FMCW_CORE -radix hexadecimal /fmcw_core_tb/fmcw_core_inst/s_axi_aresetn
@@ -98,6 +97,7 @@ add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_co
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/o_dac_data_1
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/i_tdd_sync
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/o_dma_sync
+add wave -noupdate -expand -group FMCW_CORE /fmcw_core_tb/fmcw_core_inst/o_tx_sel
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/r_arready
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/r_rvalid
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/r_awready_wready
@@ -140,6 +140,7 @@ add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_co
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/w_chirp_gen_data_out_im
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/w_chirp_gen_data_out_valid
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/w_chirp_gen_data_out_new_period
+add wave -noupdate -expand -group FMCW_CORE /fmcw_core_tb/fmcw_core_inst/w_chirp_gen_data_out_new_leg
 add wave -noupdate -expand -group FMCW_CORE -radix decimal /fmcw_core_tb/fmcw_core_inst/w_chirp_gen_cfg_ready_out
 add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp_generator_inst/l_clk
 add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp_generator_inst/enable
@@ -166,11 +167,10 @@ add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp
 add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp_generator_inst/r_cfg_triangle_en
 add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp_generator_inst/r_cfg_reset
 add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp_generator_inst/r_cfg_ftw_hold
-add wave -noupdate -expand -group {CHIRP GEN} /fmcw_core_tb/fmcw_core_inst/chirp_generator_inst/r_triangle_2nd_half
 TreeUpdate [SetDefaultTree]
-WaveRestoreCursors {{Cursor 1} {1972838 ps} 0}
+WaveRestoreCursors {{Cursor 1} {85282780 ps} 0}
 quietly wave cursor active 1
-configure wave -namecolwidth 150
+configure wave -namecolwidth 279
 configure wave -valuecolwidth 100
 configure wave -justifyvalue left
 configure wave -signalnamewidth 1
@@ -184,4 +184,4 @@ configure wave -griddelta 40
 configure wave -timeline 0
 configure wave -timelineunits ns
 update
-WaveRestoreZoom {0 ps} {6114688 ps}
+WaveRestoreZoom {49143084 ps} {121422476 ps}

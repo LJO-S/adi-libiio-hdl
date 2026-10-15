@@ -22,6 +22,7 @@ entity chirp_generator is
         i_cfg_ftw_slope   : in std_logic_vector(31 downto 0);
         i_cfg_chirp_len   : in std_logic_vector(31 downto 0);
         i_cfg_triangle_en : in std_logic;
+        i_cfg_tdm_en      : in std_logic;
         i_cfg_valid       : in std_logic;
         o_cfg_ready       : out std_logic;
         -- New sample request
@@ -42,9 +43,11 @@ architecture rtl of chirp_generator is
     signal r_cfg_ftw_slope_pending, r_cfg_ftw_slope     : std_logic_vector(31 downto 0) := (others => '0');
     signal r_cfg_chirp_len_pending, r_cfg_chirp_len     : std_logic_vector(31 downto 0) := (others => '0');
     signal r_cfg_triangle_en_pending, r_cfg_triangle_en : std_logic                     := '0';
+    signal r_cfg_tdm_en_pending, r_cfg_tdm_en           : std_logic                     := '0';
     signal r_cfg_reset                                  : std_logic                     := '0';
+    signal r_cfg_leg_reset                              : std_logic                     := '0';
     signal r_cfg_ftw_hold                               : std_logic                     := '0';
-    signal r_triangle_2nd_half                          : std_logic                     := '0';
+    signal r_2nd_leg                                    : std_logic                     := '0';
 begin
     -- ==========================================================================
     o_cfg_ready <= r_cfg_ready;
@@ -67,6 +70,7 @@ begin
                 r_cfg_ftw_slope_pending   <= i_cfg_ftw_slope;
                 r_cfg_chirp_len_pending   <= i_cfg_chirp_len;
                 r_cfg_triangle_en_pending <= i_cfg_triangle_en;
+                r_cfg_tdm_en_pending      <= i_cfg_tdm_en;
             end if;
         end if;
     end process p_configuration;
@@ -79,21 +83,26 @@ begin
             if (enable = '1') then
                 if (i_new_sample_request = '1') then
                     r_cfg_reset        <= '0';
+                    r_cfg_leg_reset    <= '0';
                     r_cfg_ftw_hold     <= '0';
                     r_chirp_sample_cnt <= r_chirp_sample_cnt + 1;
                     if (r_chirp_sample_cnt >= unsigned(r_cfg_chirp_len) - 1) then
                         r_chirp_sample_cnt <= (others => '0');
-                        if (r_cfg_triangle_en = '1') and (r_triangle_2nd_half = '0') then
-                            r_triangle_2nd_half <= '1';
-                            r_cfg_ftw_slope     <= std_logic_vector(0 - unsigned(r_cfg_ftw_slope));
-                            r_cfg_ftw_hold      <= '1';
+                        if (r_cfg_triangle_en = '1') and (r_2nd_leg = '0') then
+                            r_2nd_leg       <= '1';
+                            r_cfg_ftw_slope <= std_logic_vector(0 - unsigned(r_cfg_ftw_slope));
+                            r_cfg_ftw_hold  <= '1';
+                        elsif (r_cfg_tdm_en = '1') and (r_2nd_leg = '0') then
+                            r_2nd_leg       <= '1';
+                            r_cfg_leg_reset <= '1';
                         else
-                            r_cfg_ftw_start     <= r_cfg_ftw_start_pending;
-                            r_cfg_ftw_slope     <= r_cfg_ftw_slope_pending;
-                            r_cfg_chirp_len     <= r_cfg_chirp_len_pending;
-                            r_cfg_triangle_en   <= r_cfg_triangle_en_pending;
-                            r_triangle_2nd_half <= '0';
-                            r_cfg_reset         <= '1';
+                            r_cfg_ftw_start   <= r_cfg_ftw_start_pending;
+                            r_cfg_ftw_slope   <= r_cfg_ftw_slope_pending;
+                            r_cfg_chirp_len   <= r_cfg_chirp_len_pending;
+                            r_cfg_triangle_en <= r_cfg_triangle_en_pending;
+                            r_cfg_tdm_en      <= r_cfg_tdm_en_pending;
+                            r_2nd_leg         <= '0';
+                            r_cfg_reset       <= '1';
                         end if;
                     end if;
                 end if;
@@ -103,8 +112,10 @@ begin
                 r_cfg_ftw_slope     <= r_cfg_ftw_slope_pending;
                 r_cfg_chirp_len     <= r_cfg_chirp_len_pending;
                 r_cfg_triangle_en   <= r_cfg_triangle_en_pending;
-                r_triangle_2nd_half <= '0';
+                r_cfg_tdm_en        <= r_cfg_tdm_en_pending;
+                r_2nd_leg           <= '0';
                 r_cfg_reset         <= '1';
+                r_cfg_leg_reset     <= '0';
             end if;
             -----------------------------------------
         end if;
@@ -123,6 +134,7 @@ begin
             i_cfg_ftw_incr  => r_cfg_ftw_slope,
             i_cfg_ftw_hold  => r_cfg_ftw_hold,
             i_cfg_reset     => r_cfg_reset,
+            i_cfg_leg_reset => r_cfg_leg_reset,
             i_valid         => i_new_sample_request,
             o_data_i        => o_data_re,
             o_data_q        => o_data_im,

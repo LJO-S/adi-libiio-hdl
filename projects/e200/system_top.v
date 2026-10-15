@@ -122,6 +122,7 @@ module system_top (
   wire            pl_spi_miso;
   wire            pl_spi_mosi;
   wire            pl_txdata;
+  wire            tx_sel;
 
   // instantiations
 
@@ -138,11 +139,15 @@ module system_top (
 
   assign gpio_i[16:14] = gpio_o[16:14];
 
-  ad_iobuf #(.DATA_WIDTH(8)) gpio_io_buf (
-    .dio_t (gpio_t[42:35]),
-    .dio_i (gpio_o[42:35]),
-    .dio_o (gpio_i[42:35]),
-    .dio_p (GPIOB       )
+  // GPIOB[0]: TX switch from fmcw_core, read back on gpio 35
+  assign GPIOB[0] = tx_sel;
+  assign gpio_i[35] = tx_sel;
+
+  ad_iobuf #(.DATA_WIDTH(7)) gpio_io_buf (
+    .dio_t (gpio_t[42:36]),
+    .dio_i (gpio_o[42:36]),
+    .dio_o (gpio_i[42:36]),
+    .dio_p (GPIOB[7:1]  )
     );
 
   assign gpio_i[17] = pl_muxout;
@@ -240,6 +245,7 @@ module system_top (
 
     .tdd_ext_sync(pl_burst),
     .txdata_o(pl_txdata),
+    .tx_sel(tx_sel),
 
     .tx_clk_out (tx_clk_out),
     .tx_data_out (tx_data_out),

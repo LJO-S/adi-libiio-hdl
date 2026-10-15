@@ -24,6 +24,7 @@ architecture bench of fmcw_core_tb is
         ftw_slope       : string;
         chirp_len       : string;
         triangle_en     : string;
+        tdm_en          : string;
         capture_samples : string;
         -- commit-atomicity: second config set (B) written mid-run, and the
         -- sample offset at which to write+commit it. Unused / don't-care by
@@ -55,6 +56,7 @@ architecture bench of fmcw_core_tb is
         ftw_slope       => string(get(encoded_tb_config, "ftw_slope")),
         chirp_len       => string(get(encoded_tb_config, "chirp_len")),
         triangle_en     => string(get(encoded_tb_config, "triangle_en")),
+        tdm_en          => string(get(encoded_tb_config, "tdm_en")),
         capture_samples => string(get(encoded_tb_config, "capture_samples")),
         ftw_start_b     => string(get(encoded_tb_config, "ftw_start_b")),
         ftw_slope_b     => string(get(encoded_tb_config, "ftw_slope_b")),
@@ -171,6 +173,7 @@ architecture bench of fmcw_core_tb is
     signal o_dac_data_1   : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
     signal i_tdd_sync     : std_logic := '0';
     signal o_dma_sync     : std_logic;
+    signal o_tx_sel       : std_logic;
     signal i_dac_enable_0 : std_logic := '0'; -- mimics axi_ad9361 dac_enable_i0
 
     -- Tb
@@ -276,6 +279,7 @@ begin
             -- TDD/DMA
             i_tdd_sync => i_tdd_sync,
             o_dma_sync => o_dma_sync,
+            o_tx_sel   => o_tx_sel,
             -- Debug
             i_dac_enable_0 => i_dac_enable_0
         );
@@ -451,7 +455,7 @@ begin
     -- Sample capture
     -- Runs independently of main so AXI transactions can proceed while the
     -- NCO/dechirp output is streaming. While tb_capture_en is high, every
-    -- i_dac_valid_0 strobe appends "o_dac_data_0 o_dac_data_1 o_dma_sync" to
+    -- i_dac_valid_0 strobe appends "o_dac_data_0 o_dac_data_1 o_dma_sync o_tx_sel" to
     -- output_data.txt and bumps tb_capture_cnt. main arms it, polls
     -- tb_capture_cnt, and disarms. The o_dma_sync column is the period-framing
     -- marker (meaningful only when sync_src routes new_period to it); the
@@ -481,6 +485,8 @@ begin
                 write(v_line, o_dac_data_1);
                 write(v_line, string'(" "));
                 write(v_line, o_dma_sync);
+                write(v_line, string'(" "));
+                write(v_line, o_tx_sel);
                 writeline(v_output_file, v_line);
                 tb_capture_cnt <= tb_capture_cnt + 1;
             end if;
@@ -681,6 +687,7 @@ begin
         variable v_a, v_b                       : unsigned(G_DATA_WIDTH - 1 downto 0);
         -- period-framing: expected CHIRP_COUNT delta over the capture window
         variable v_chirps : integer;
+        variable v_period : integer;
         -- decimate-chain: decimated samples per period (see run("decimate-chain"))
         variable v_dec_period : integer;
     begin
@@ -692,14 +699,14 @@ begin
         if run("axi-auto") then
             info("Hello world!");
             -----------------------------
-            -- 1. READ MAGIC -> 0x464D4334 ("FMC4", I5 decimator register map)
+            -- 1. READ MAGIC -> 0x464D4335 ("FMC5", K7 TDM register map)
             -----------------------------
             axi_read(x"00");
             check(
-            s_axi_rdata = x"464D4334",
+            s_axi_rdata = x"464D4335",
             "Mismatch! Actual=" &
             to_hstring(s_axi_rdata) &
-            " vs Expected=0x464D4334"
+            " vs Expected=0x464D4335"
             );
 
             -----------------------------
@@ -1043,9 +1050,13 @@ begin
             -- stretch (tb_sync_check_en below) has never run against before.
             axi_write(x"28", std_logic_vector(to_unsigned(
             integer'value(C_TB_CONFIG.decim_sel), 32)));                     -- DECIMATE_SEL
-            axi_write(x"04", x"0000_0000");                                  -- sawtooth, NCO off
-            axi_write(x"20", x"0000_0001");                                  -- commit
-            axi_write(x"04", std_logic_vector(to_unsigned(2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
+            v_ctrl := 0;
+            if C_TB_CONFIG.tdm_en = "1" then
+                v_ctrl := 64; -- CTRL_TDM_EN
+            end if;
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));              -- sawtooth/TDM, NCO off
+            axi_write(x"20", x"0000_0001");                                           -- commit
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl + 2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
 
             wait_clock(l_clk, 20); -- let the gray sync settle
             axi_read(x"1C");
@@ -1069,9 +1080,12 @@ begin
 
             wait_clock(l_clk, 20);
             axi_read(x"1C");
-            -- one new_period per sawtooth period -> ceil(capture_samples / chirp_len)
-            v_chirps := (integer'value(C_TB_CONFIG.capture_samples) + integer'value(C_TB_CONFIG.chirp_len) - 1)
-                / integer'value(C_TB_CONFIG.chirp_len);
+            -- one new_period per period -> ceil(capture_samples / period), TDM period = 2 chirps
+            v_period := integer'value(C_TB_CONFIG.chirp_len);
+            if C_TB_CONFIG.tdm_en = "1" then
+                v_period := 2 * v_period;
+            end if;
+            v_chirps := (integer'value(C_TB_CONFIG.capture_samples) + v_period - 1) / v_period;
             check(to_integer(unsigned(s_axi_rdata)) - v_integer = v_chirps,
             "CHIRP_COUNT delta = " &
             integer'image(to_integer(unsigned(s_axi_rdata)) - v_integer) &
@@ -1114,6 +1128,9 @@ begin
             if C_TB_CONFIG.triangle_en = "1" then
                 v_ctrl := 8;
             end if;
+            if C_TB_CONFIG.tdm_en = "1" then
+                v_ctrl := 64;
+            end if;
             axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
             axi_write(x"18", f_dec_str_to_slv32(C_TB_CONFIG.chirp_len));
@@ -1126,13 +1143,13 @@ begin
             axi_write(x"20", x"0000_0001"); -- COMMIT
 
             -- Expected valids per period window: chirp_len, /8 if the
-            -- decimator is live, doubled in triangle mode (the period tag
+            -- decimator is live, doubled in triangle/TDM mode (the period tag
             -- spans both legs).
             v_integer := integer'value(C_TB_CONFIG.chirp_len);
             if C_TB_CONFIG.decim_sel = "1" then
                 v_integer := v_integer / 8;
             end if;
-            if C_TB_CONFIG.triangle_en = "1" then
+            if (C_TB_CONFIG.triangle_en = "1") or (C_TB_CONFIG.tdm_en = "1") then
                 v_integer := v_integer * 2;
             end if;
             tb_leg_expect   <= v_integer;

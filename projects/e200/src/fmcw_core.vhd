@@ -82,6 +82,8 @@ entity fmcw_core is
         -- DMA sync mux
         i_tdd_sync : in std_logic;  -- from axi_tdd_0 (tdd_channel_1)
         o_dma_sync : out std_logic; -- to axi_ad9361_adc_dma (sync)
+        -- TX switch (J30)
+        o_tx_sel : out std_logic; -- TDM leg on the DAC: 0 = A, 1 = B
         --------------------------
         -- Debug
         --------------------------
@@ -91,7 +93,7 @@ end entity fmcw_core;
 
 architecture rtl of fmcw_core is
     -- Constants
-    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4334"; -- ascii FMC(verno) 
+    constant C_MAGIC : std_logic_vector(31 downto 0) := x"464D4335"; -- ascii FMC(verno) 
     -------------
     -- Types
     -------------
@@ -126,6 +128,7 @@ architecture rtl of fmcw_core is
     signal r_triangle_en_meta, r_triangle_en : std_logic := '0';
     signal r_rx_dbg_mux_meta, r_rx_dbg_mux   : std_logic := '0';
     signal r_sync_src_meta, r_sync_src       : std_logic := '0';
+    signal r_tdm_en_meta, r_tdm_en           : std_logic := '0';
     signal r_commit_meta, r_commit_b         : std_logic := '0';
     signal r_dac_en0_meta, r_dac_en0_sync    : std_logic := '0'; -- i_dac_enable_0 into s_axi_aclk (STATUS 0x34)
     signal r_if_sel_meta, r_if_sel           : std_logic := '0';
@@ -171,6 +174,7 @@ architecture rtl of fmcw_core is
     signal w_decimated_if_data_tag_out   : std_logic_vector(1 downto 0)                := (others => '0');
     signal r_adc_valid                   : std_logic                                   := '0';
     signal r_adc_valid_counter           : unsigned(1 downto 0)                        := (others => '0'); -- count ADC valids for DMA sync
+    signal r_tx_sel                      : std_logic                                   := '0';
     -------------
     -- Attributes
     -------------
@@ -181,6 +185,7 @@ architecture rtl of fmcw_core is
     attribute ASYNC_REG of r_triangle_en_meta, r_triangle_en                 : signal is "TRUE";
     attribute ASYNC_REG of r_rx_dbg_mux_meta, r_rx_dbg_mux                   : signal is "TRUE";
     attribute ASYNC_REG of r_sync_src_meta, r_sync_src                       : signal is "TRUE";
+    attribute ASYNC_REG of r_tdm_en_meta, r_tdm_en                           : signal is "TRUE";
     attribute ASYNC_REG of r_commit_meta, r_commit_b                         : signal is "TRUE";
     attribute ASYNC_REG of r_dac_en0_meta, r_dac_en0_sync                    : signal is "TRUE";
     attribute ASYNC_REG of r_chirp_counter_gray_meta, r_chirp_counter_gray_b : signal is "TRUE";
@@ -233,6 +238,7 @@ begin
     s_axi_wready  <= r_awready_wready;
     s_axi_bvalid  <= r_bvalid;
     o_adc_valid   <= r_adc_valid;
+    o_tx_sel      <= r_tx_sel;
     -- ==========================================================================
     p_axi_read : process (s_axi_aclk, s_axi_aresetn)
     begin
@@ -378,6 +384,9 @@ begin
             -- SYNC SRC
             r_sync_src_meta <= r_ctrl(5);
             r_sync_src      <= r_sync_src_meta;
+            -- TDM EN
+            r_tdm_en_meta <= r_ctrl(6);
+            r_tdm_en      <= r_tdm_en_meta;
             -- Commit toggle
             r_commit_meta <= r_commit_a;
             r_commit_b    <= r_commit_meta;
@@ -527,6 +536,15 @@ begin
             end if;
 
             -- ---------------------------------------
+            -- TX select: leg of the sample on the DAC
+            -- ---------------------------------------
+            if (r_tdm_en = '0') then
+                r_tx_sel <= '0';
+            elsif (w_chirp_gen_data_out_valid = '1') and (w_chirp_gen_data_out_new_leg = '1') then
+                r_tx_sel <= not(w_chirp_gen_data_out_new_period);
+            end if;
+
+            -- ---------------------------------------
             -- TDD Mux
             -- ---------------------------------------
             if (r_sync_src = '1') then
@@ -575,6 +593,7 @@ begin
             i_cfg_ftw_slope   => r_ftw_slope,
             i_cfg_chirp_len   => r_sweep_len,
             i_cfg_triangle_en => r_triangle_en,
+            i_cfg_tdm_en      => r_tdm_en,
             i_cfg_valid       => r_cfg_valid,
             o_cfg_ready       => w_chirp_gen_cfg_ready_out,
             -- New sample request

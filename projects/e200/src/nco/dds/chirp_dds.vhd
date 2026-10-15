@@ -24,6 +24,7 @@ entity chirp_dds is
         i_cfg_ftw_incr  : in std_logic_vector(G_ACCUMULATOR_WIDTH - 1 downto 0);
         i_cfg_ftw_hold  : in std_logic;
         i_cfg_reset     : in std_logic;
+        i_cfg_leg_reset : in std_logic; -- restart, leg tag only (TDM)
         -- Input
         i_valid : in std_logic;
         -- Output
@@ -164,17 +165,17 @@ begin
                 if (i_cfg_ftw_hold /= '1') then
                     r_ftw_incr <= r_ftw_incr + unsigned(i_cfg_ftw_incr);
                 end if;
-                if (i_cfg_reset = '1') then
+                if (i_cfg_reset = '1') or (i_cfg_leg_reset = '1') then
                     r_ftw_incr <= unsigned(i_cfg_ftw_start);
                 end if;
                 -- Phase
                 r_phase_accumulator <= r_phase_accumulator + unsigned(r_ftw_incr);
-                if (i_cfg_reset = '1') then
+                if (i_cfg_reset = '1') or (i_cfg_leg_reset = '1') then
                     r_phase_accumulator <= (others => '0');
                 end if;
             end if;
             r_new_period      <= i_cfg_reset;
-            r_new_leg         <= i_cfg_reset or i_cfg_ftw_hold;
+            r_new_leg         <= i_cfg_reset or i_cfg_leg_reset or i_cfg_ftw_hold;
             r_phase_acc_valid <= enable and i_valid;
         end if;
     end process p_freq_phase_acc;

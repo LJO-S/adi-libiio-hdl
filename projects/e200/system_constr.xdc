@@ -90,6 +90,8 @@ set_property -dict {PACKAGE_PIN T9 IOSTANDARD LVCMOS33} [get_ports {GPIOB[3]}];
 set_property -dict {PACKAGE_PIN V7 IOSTANDARD LVCMOS33} [get_ports {GPIOB[2]}];
 set_property -dict {PACKAGE_PIN U7 IOSTANDARD LVCMOS33} [get_ports {GPIOB[1]}];
 set_property -dict {PACKAGE_PIN V5 IOSTANDARD LVCMOS33} [get_ports {GPIOB[0]}];
+# TX switch, toggles once per chirp (slow)
+set_false_path -to [get_ports {GPIOB[0]}];
 
 
 create_clock -name rx_clk -period  16.27 [get_ports rx_clk_in];
@@ -118,6 +120,7 @@ set_false_path -to [get_cells -hier -filter {name =~ *r_commit_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_dac_en0_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_if_sel_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_decim_sel_meta*}]
+set_false_path -to [get_cells -hier -filter {name =~ *r_tdm_en_meta*}]
 # Gray counters
 set_false_path -to [get_cells -hier -filter {name =~ *r_valid_counter_gray_meta*}]
 set_false_path -to [get_cells -hier -filter {name =~ *r_chirp_counter_gray_meta*}]
