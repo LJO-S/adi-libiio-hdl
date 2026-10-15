@@ -83,7 +83,7 @@ entity fmcw_core is
         i_tdd_sync : in std_logic;  -- from axi_tdd_0 (tdd_channel_1)
         o_dma_sync : out std_logic; -- to axi_ad9361_adc_dma (sync)
         -- TX switch (J30)
-        o_tx_sel : out std_logic; -- TDM leg on the DAC: 0 = A, 1 = B
+        o_tx_sel : out std_logic; -- TDM antenna on the DAC: 0 = A, 1 = B
         --------------------------
         -- Debug
         --------------------------
@@ -153,15 +153,16 @@ architecture rtl of fmcw_core is
     signal r_commit_b_d1 : std_logic := '0';
     signal w_commit_re   : std_logic := '0';
 
-    signal r_cfg_valid                     : std_logic := '0';
-    signal w_chirp_gen_data_out_re         : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal w_chirp_gen_data_out_im         : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-    signal w_chirp_gen_data_out_valid      : std_logic;
-    signal w_chirp_gen_data_out_new_period : std_logic;
-    signal w_chirp_gen_data_out_new_leg    : std_logic;
-    signal r_final_data_out_new_period     : std_logic := '0';
-    signal w_chirp_gen_data_out_tag        : std_logic_vector(1 downto 0);
-    signal w_chirp_gen_cfg_ready_out       : std_logic;
+    signal r_cfg_valid                      : std_logic := '0';
+    signal w_chirp_gen_data_out_re          : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_chirp_gen_data_out_im          : std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+    signal w_chirp_gen_data_out_valid       : std_logic;
+    signal w_chirp_gen_data_out_new_period  : std_logic;
+    signal w_chirp_gen_data_out_new_leg     : std_logic;
+    signal w_chirp_gen_data_out_antenna_sel : std_logic;
+    signal r_final_data_out_new_period      : std_logic := '0';
+    signal w_chirp_gen_data_out_tag         : std_logic_vector(1 downto 0);
+    signal w_chirp_gen_cfg_ready_out        : std_logic;
 
     signal w_dechirped_if_data_re_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
     signal w_dechirped_if_data_im_out    : std_logic_vector(G_DATA_WIDTH - 1 downto 0) := (others => '0');
@@ -536,12 +537,12 @@ begin
             end if;
 
             -- ---------------------------------------
-            -- TX select: leg of the sample on the DAC
+            -- TX select: antenna of the sample on the DAC
             -- ---------------------------------------
             if (r_tdm_en = '0') then
                 r_tx_sel <= '0';
-            elsif (w_chirp_gen_data_out_valid = '1') and (w_chirp_gen_data_out_new_leg = '1') then
-                r_tx_sel <= not(w_chirp_gen_data_out_new_period);
+            elsif (w_chirp_gen_data_out_valid = '1') then
+                r_tx_sel <= w_chirp_gen_data_out_antenna_sel;
             end if;
 
             -- ---------------------------------------
@@ -599,11 +600,12 @@ begin
             -- New sample request
             i_new_sample_request => i_dac_valid_0,
             -- Output data
-            o_data_re         => w_chirp_gen_data_out_re,
-            o_data_im         => w_chirp_gen_data_out_im,
-            o_data_valid      => w_chirp_gen_data_out_valid,
-            o_data_new_leg    => w_chirp_gen_data_out_new_leg,
-            o_data_new_period => w_chirp_gen_data_out_new_period
+            o_data_re          => w_chirp_gen_data_out_re,
+            o_data_im          => w_chirp_gen_data_out_im,
+            o_data_valid       => w_chirp_gen_data_out_valid,
+            o_data_new_leg     => w_chirp_gen_data_out_new_leg,
+            o_data_new_period  => w_chirp_gen_data_out_new_period,
+            o_data_antenna_sel => w_chirp_gen_data_out_antenna_sel
         );
     w_chirp_gen_data_out_tag <= (
         0 => w_chirp_gen_data_out_new_leg,

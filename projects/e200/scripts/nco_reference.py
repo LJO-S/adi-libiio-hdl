@@ -314,13 +314,16 @@ class nco_checker:
         return passed
 
     @staticmethod
-    def _check_tx_sel(output_path: str, a_chirp_len: int, a_tdm_en: bool) -> bool:
-        """4th column o_tx_sel: leg index (A = 0, B = 1) in TDM, else 0. Capture starts on A."""
+    def _check_tx_sel(
+        output_path: str, a_chirp_len: int, a_tdm_en: bool, a_triangle_en: bool = False
+    ) -> bool:
+        """4th column o_tx_sel: antenna (A = 0, B = 1) in TDM, else 0. Capture starts on A."""
+        antenna_len = a_chirp_len * (2 if a_triangle_en else 1)
         passed = True
         with open(Path(output_path) / "output_data.txt") as f:
             for k, line in enumerate(f):
                 actual = int(line.split()[3])
-                expected = (k // a_chirp_len) % 2 if a_tdm_en else 0
+                expected = (k // antenna_len) % 2 if a_tdm_en else 0
                 if actual != expected:
                     print(f"tx_sel mismatch at sample {k}: actual={actual} expected={expected}")
                     passed = False
@@ -410,14 +413,18 @@ class nco_checker:
 
         def post_check(output_path: str) -> bool:
             n = a_cfg["capture_samples"]
+            triangle_en = bool(a_cfg["triangle_en"])
             tdm_en = bool(a_cfg["tdm_en"])
-            # TDM: identical chirps, one period per pair
-            period = a_cfg["chirp_len"] * (2 if tdm_en else 1)
+            # TDM: B repeats A, data = non-TDM waveform
+            period = a_cfg["chirp_len"] * (2 if triangle_en else 1) * (2 if tdm_en else 1)
             ref = _accumulate_samples(
-                a_cfg["ftw_start"], a_cfg["ftw_slope"], a_cfg["chirp_len"], False, n
+                a_cfg["ftw_start"], a_cfg["ftw_slope"], a_cfg["chirp_len"], triangle_en, n
             )
-            data_ok = self._check_against_ref(ref, output_path, n, a_fs_hz, False)
-            data_ok = self._check_tx_sel(output_path, a_cfg["chirp_len"], tdm_en) and data_ok
+            data_ok = self._check_against_ref(ref, output_path, n, a_fs_hz, triangle_en)
+            data_ok = (
+                self._check_tx_sel(output_path, a_cfg["chirp_len"], tdm_en, triangle_en)
+                and data_ok
+            )
 
             sync = []
             with open(Path(output_path) / "output_data.txt") as f:

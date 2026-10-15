@@ -28,11 +28,12 @@ entity chirp_generator is
         -- New sample request
         i_new_sample_request : in std_logic;
         -- Output
-        o_data_re         : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_data_im         : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
-        o_data_valid      : out std_logic;
-        o_data_new_leg    : out std_logic;
-        o_data_new_period : out std_logic
+        o_data_re          : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_data_im          : out std_logic_vector(G_DATA_WIDTH - 1 downto 0);
+        o_data_valid       : out std_logic;
+        o_data_new_leg     : out std_logic;
+        o_data_new_period  : out std_logic;
+        o_data_antenna_sel : out std_logic
     );
 end entity chirp_generator;
 
@@ -47,7 +48,8 @@ architecture rtl of chirp_generator is
     signal r_cfg_reset                                  : std_logic                     := '0';
     signal r_cfg_leg_reset                              : std_logic                     := '0';
     signal r_cfg_ftw_hold                               : std_logic                     := '0';
-    signal r_2nd_leg                                    : std_logic                     := '0';
+    signal r_down                                       : std_logic                     := '0';
+    signal r_antenna_sel                                : std_logic                     := '0';
 begin
     -- ==========================================================================
     o_cfg_ready <= r_cfg_ready;
@@ -88,20 +90,25 @@ begin
                     r_chirp_sample_cnt <= r_chirp_sample_cnt + 1;
                     if (r_chirp_sample_cnt >= unsigned(r_cfg_chirp_len) - 1) then
                         r_chirp_sample_cnt <= (others => '0');
-                        if (r_cfg_triangle_en = '1') and (r_2nd_leg = '0') then
-                            r_2nd_leg       <= '1';
+                        if (r_cfg_triangle_en = '1') and (r_down = '0') then
+                            r_down          <= '1';
                             r_cfg_ftw_slope <= std_logic_vector(0 - unsigned(r_cfg_ftw_slope));
                             r_cfg_ftw_hold  <= '1';
-                        elsif (r_cfg_tdm_en = '1') and (r_2nd_leg = '0') then
-                            r_2nd_leg       <= '1';
+                        elsif (r_cfg_tdm_en = '1') and (r_antenna_sel = '0') then
+                            r_antenna_sel   <= '1';
+                            r_down          <= '0';
                             r_cfg_leg_reset <= '1';
+                            if (r_cfg_triangle_en = '1') then
+                                r_cfg_ftw_slope <= std_logic_vector(0 - unsigned(r_cfg_ftw_slope)); -- back to up
+                            end if;
                         else
                             r_cfg_ftw_start   <= r_cfg_ftw_start_pending;
                             r_cfg_ftw_slope   <= r_cfg_ftw_slope_pending;
                             r_cfg_chirp_len   <= r_cfg_chirp_len_pending;
                             r_cfg_triangle_en <= r_cfg_triangle_en_pending;
                             r_cfg_tdm_en      <= r_cfg_tdm_en_pending;
-                            r_2nd_leg         <= '0';
+                            r_down            <= '0';
+                            r_antenna_sel     <= '0';
                             r_cfg_reset       <= '1';
                         end if;
                     end if;
@@ -113,7 +120,8 @@ begin
                 r_cfg_chirp_len     <= r_cfg_chirp_len_pending;
                 r_cfg_triangle_en   <= r_cfg_triangle_en_pending;
                 r_cfg_tdm_en        <= r_cfg_tdm_en_pending;
-                r_2nd_leg           <= '0';
+                r_down              <= '0';
+                r_antenna_sel       <= '0';
                 r_cfg_reset         <= '1';
                 r_cfg_leg_reset     <= '0';
             end if;
@@ -128,19 +136,21 @@ begin
         )
         port map
         (
-            clk             => l_clk,
-            enable          => enable,
-            i_cfg_ftw_start => r_cfg_ftw_start,
-            i_cfg_ftw_incr  => r_cfg_ftw_slope,
-            i_cfg_ftw_hold  => r_cfg_ftw_hold,
-            i_cfg_reset     => r_cfg_reset,
-            i_cfg_leg_reset => r_cfg_leg_reset,
-            i_valid         => i_new_sample_request,
-            o_data_i        => o_data_re,
-            o_data_q        => o_data_im,
-            o_valid         => o_data_valid,
-            o_new_leg       => o_data_new_leg,
-            o_new_period    => o_data_new_period
+            clk               => l_clk,
+            enable            => enable,
+            i_cfg_ftw_start   => r_cfg_ftw_start,
+            i_cfg_ftw_incr    => r_cfg_ftw_slope,
+            i_cfg_ftw_hold    => r_cfg_ftw_hold,
+            i_cfg_reset       => r_cfg_reset,
+            i_cfg_leg_reset   => r_cfg_leg_reset,
+            i_cfg_antenna_sel => r_antenna_sel,
+            i_valid           => i_new_sample_request,
+            o_data_i          => o_data_re,
+            o_data_q          => o_data_im,
+            o_valid           => o_data_valid,
+            o_new_leg         => o_data_new_leg,
+            o_new_period      => o_data_new_period,
+            o_antenna_sel     => o_data_antenna_sel
         );
     -- ==========================================================================
 end architecture;

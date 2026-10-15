@@ -1051,10 +1051,13 @@ begin
             axi_write(x"28", std_logic_vector(to_unsigned(
             integer'value(C_TB_CONFIG.decim_sel), 32)));                     -- DECIMATE_SEL
             v_ctrl := 0;
-            if C_TB_CONFIG.tdm_en = "1" then
-                v_ctrl := 64; -- CTRL_TDM_EN
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_ctrl := v_ctrl + 8; -- CTRL_TRIANGLE_EN
             end if;
-            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));              -- sawtooth/TDM, NCO off
+            if C_TB_CONFIG.tdm_en = "1" then
+                v_ctrl := v_ctrl + 64; -- CTRL_TDM_EN
+            end if;
+            axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl, 32)));              -- mode bits, NCO off
             axi_write(x"20", x"0000_0001");                                           -- commit
             axi_write(x"04", std_logic_vector(to_unsigned(v_ctrl + 2 + 4 + 32, 32))); -- NCO_EN | TX_SRC | SYNC_SRC
 
@@ -1080,8 +1083,11 @@ begin
 
             wait_clock(l_clk, 20);
             axi_read(x"1C");
-            -- one new_period per period -> ceil(capture_samples / period), TDM period = 2 chirps
+            -- one new_period per period -> ceil(capture_samples / period), x2 legs for triangle, x2 for TDM
             v_period := integer'value(C_TB_CONFIG.chirp_len);
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_period := 2 * v_period;
+            end if;
             if C_TB_CONFIG.tdm_en = "1" then
                 v_period := 2 * v_period;
             end if;
@@ -1126,10 +1132,10 @@ begin
             tb_dechirp_mode <= '1';
             v_ctrl := 0;
             if C_TB_CONFIG.triangle_en = "1" then
-                v_ctrl := 8;
+                v_ctrl := v_ctrl + 8;
             end if;
             if C_TB_CONFIG.tdm_en = "1" then
-                v_ctrl := 64;
+                v_ctrl := v_ctrl + 64;
             end if;
             axi_write(x"10", f_dec_str_to_slv32(C_TB_CONFIG.ftw_start));
             axi_write(x"14", f_dec_str_to_slv32(C_TB_CONFIG.ftw_slope));
@@ -1143,13 +1149,16 @@ begin
             axi_write(x"20", x"0000_0001"); -- COMMIT
 
             -- Expected valids per period window: chirp_len, /8 if the
-            -- decimator is live, doubled in triangle/TDM mode (the period tag
-            -- spans both legs).
+            -- decimator is live, x2 for triangle, x2 for TDM (the period tag
+            -- spans every leg).
             v_integer := integer'value(C_TB_CONFIG.chirp_len);
             if C_TB_CONFIG.decim_sel = "1" then
                 v_integer := v_integer / 8;
             end if;
-            if (C_TB_CONFIG.triangle_en = "1") or (C_TB_CONFIG.tdm_en = "1") then
+            if C_TB_CONFIG.triangle_en = "1" then
+                v_integer := v_integer * 2;
+            end if;
+            if C_TB_CONFIG.tdm_en = "1" then
                 v_integer := v_integer * 2;
             end if;
             tb_leg_expect   <= v_integer;
